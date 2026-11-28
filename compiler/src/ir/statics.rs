@@ -199,6 +199,7 @@ mod tests {
 
     fn built() -> ProgramIr {
         let mut program = ProgramIr {
+            debug_info: None,
             symbols: vec![],
             signatures: vec![],
             functions: vec![],

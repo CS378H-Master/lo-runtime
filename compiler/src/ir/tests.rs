@@ -11,6 +11,7 @@ fn copy(value: i32) -> Instruction {
 }
 fn example() -> ProgramIr {
     let mut program = ProgramIr {
+        debug_info: None,
         data: vec![],
         startup: None,
         symbols: vec![Symbol {
@@ -1042,8 +1043,10 @@ fn dead_copy_removal_preserves_calls_with_unused_results() {
         line: 1,
     });
     liveness::remove_dead_copies(function, DebugMode::Off);
-    assert!(matches!(function.blocks[0].instructions[0].kind,
-        InstructionKind::Call { .. }));
+    assert!(matches!(
+        function.blocks[0].instructions[0].kind,
+        InstructionKind::Call { .. }
+    ));
 }
 
 fn lowered(source: &str, debug: DebugMode) -> ProgramIr {
@@ -1366,7 +1369,7 @@ fn debug_build_gives_every_function_its_frame_info() {
     // Every function the program defines, plus the C `main` wrapper.
     let functions = asm
         .lines()
-        .filter(|line| line.starts_with(".globl "))
+        .filter(|line| line.starts_with(".type ") && line.ends_with(", @function"))
         .count();
     assert_eq!(starts.len(), functions);
     assert_eq!(

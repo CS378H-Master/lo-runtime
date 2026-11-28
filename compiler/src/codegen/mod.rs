@@ -2,6 +2,9 @@
 
 pub mod data;
 pub mod driver;
+mod dwarf;
+#[cfg(test)]
+mod dwarf_tests;
 pub mod frame;
 pub mod moves;
 pub mod print;
@@ -35,6 +38,7 @@ pub fn emit_program(
     let mut items = vec![];
     if debug == DebugMode::On {
         items.extend(line_table_header(source));
+        items.push(Item::Label(".Ldebug_text_start".into()));
     }
     let is_generated = |function: &&FunctionIr| function.decl_line == GENERATED_LINE;
     let (generated, written): (Vec<&FunctionIr>, Vec<&FunctionIr>) = match debug {
@@ -54,6 +58,12 @@ pub fn emit_program(
                     program.symbols[function.symbol.0].name
                 )
             })?;
+        if debug == DebugMode::On {
+            items.push(Item::Directive(format!(
+                ".type {}, @function",
+                program.symbols[function.symbol.0].name
+            )));
+        }
         items.extend(select::select_function(
             program,
             function,
@@ -61,11 +71,20 @@ pub fn emit_program(
             debug,
         )?);
         items.extend(frame_end(debug));
+        if debug == DebugMode::On {
+            items.extend(function_end(&program.symbols[function.symbol.0].name));
+        }
     }
     if debug == DebugMode::Off {
         items.extend(main_function(program, debug)?);
     }
+    if debug == DebugMode::On {
+        items.push(Item::Label(".Ldebug_text_end".into()));
+    }
     items.extend(data::emit_data(program)?);
+    if debug == DebugMode::On {
+        items.extend(dwarf::emit(program, allocation, source)?);
+    }
     // Without this note the linker assumes an executable stack.
     items.push(Item::Blank);
     items.push(Item::Directive(
@@ -77,28 +96,35 @@ pub fn emit_program(
 /// The C `main` wrapper, checked and closed.
 fn main_function(program: &ProgramIr, debug: DebugMode) -> Result<Vec<Item>, String> {
     let mut items = main_wrapper(program, debug)?;
+    if debug == DebugMode::On {
+        items.insert(0, Item::Directive(".type main, @function".into()));
+    }
     x86::check_instructions("main", &items)?;
     items.extend(frame_end(debug));
+    if debug == DebugMode::On {
+        items.extend(function_end("main"));
+    }
     Ok(items)
+}
+
+/// Debug range labels are placed after all returns and their CFI, so a
+/// multi-return function still has one contiguous low_pc/high_pc range.
+fn function_end(symbol: &str) -> Vec<Item> {
+    vec![
+        Item::Label(format!(".Ldebug_end_{symbol}")),
+        Item::Directive(format!(".size {symbol}, .Ldebug_end_{symbol} - {symbol}")),
+    ]
 }
 
 /// Under `-g`, the top of the file: the source file for the line table (DWARF 5
 /// needs file 0, the compilation directory and file; `.loc` lines use file 1),
 /// then a label at the start of `.debug_line` for the debug info to point at.
 fn line_table_header(source: &Path) -> Vec<Item> {
-    let absolute = std::path::absolute(source).unwrap_or_else(|_| source.to_path_buf());
-    let directory = absolute.parent().unwrap_or(Path::new("."));
-    let name = absolute.file_name().map(Path::new).unwrap_or(source);
-    let quoted = |path: &Path| {
-        let text = path
-            .to_string_lossy()
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"");
-        format!("\"{text}\"")
-    };
+    let (directory, name) = dwarf::source_path(source);
+    let quoted = dwarf::quote;
     vec![
-        Item::Directive(format!(".file 0 {} {}", quoted(directory), quoted(name))),
-        Item::Directive(format!(".file 1 {}", quoted(name))),
+        Item::Directive(format!(".file 0 {} {}", quoted(&directory), quoted(&name))),
+        Item::Directive(format!(".file 1 {}", quoted(&name))),
         Item::Directive(".section .debug_line,\"\",@progbits".into()),
         Item::Label(".Ldebug_line0".into()),
         Item::Directive(".text".into()),

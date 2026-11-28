@@ -30,6 +30,8 @@ pub const ARGUMENT_REGISTERS: [Reg; 6] = [Reg::Rdi, Reg::Rsi, Reg::Rdx, Reg::Rcx
 
 const SLOT: i32 = 8;
 const STACK_ALIGN: i32 = 16;
+/// Saved rbp and the return address lie between rbp and the caller's CFA.
+const CFA_FROM_RBP: i32 = 2 * SLOT;
 /// `[rbp + 16]` holds the first stack-passed argument (after saved rbp and return address).
 const FIRST_STACK_ARGUMENT: i32 = 16;
 
@@ -161,6 +163,21 @@ impl Frame {
             slot.0
         );
         Self::at(-(self.spill_start + SLOT * (slot.0 as i32 + 1)))
+    }
+
+    /// DW_OP_fbreg is relative to the CFA, not rbp. Reuse the actual home
+    /// address so saved registers and shadow roots cannot skew debug locations.
+    pub fn debug_home_offset(&self, location: PhysicalLocation) -> Result<i32, String> {
+        let PhysicalLocation::Spill(slot) = location else {
+            return Err("debug: named variable has no stack home".into());
+        };
+        if slot.0 >= self.spill_slots {
+            return Err("debug: stack home is outside the frame".into());
+        }
+        let Mem::Base { disp, .. } = self.spill(slot) else {
+            unreachable!()
+        };
+        Ok(disp - CFA_FROM_RBP)
     }
 
     /// Address of shadow-stack root slot `slot`.
