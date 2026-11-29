@@ -1120,11 +1120,11 @@ fn terminators_carry_their_statement_lines_and_connecting_jumps_carry_none() {
         "only `break` is a jump with a line: {ends:?}"
     );
 
-    // The implicit return closing a void body takes the last statement's line.
+    // The implicit return closing a void body is on its closing brace.
     let g = function(&program, "lo_method_1_T_1_g");
     let last = g.blocks.last().expect("g has blocks");
     assert!(matches!(last.terminator, Terminator::Return(None)));
-    assert_eq!(last.terminator_line, Some(20));
+    assert_eq!(last.terminator_line, Some(21));
 }
 
 #[test]
@@ -1546,8 +1546,9 @@ fn debug_build_line_table_follows_the_rules() {
     assert!(line_marks(count).contains(&(11, true, false)));
 
     // nest is void, so it ends in an implicit return, laid out (in the outer
-    // loop's exit block) before line 30's code. The return must not take line
-    // 30's stopping point: line 30's stopping point is its own code.
+    // loop's exit block) before line 30's code. The return is on the closing
+    // brace, line 32, and is that line's stopping point; line 30's stopping
+    // point stays on line 30's own code.
     let nest = &functions
         .iter()
         .find(|(n, _)| n == "lo_method_4_Calc_4_nest")
@@ -1559,7 +1560,7 @@ fn debug_build_line_table_follows_the_rules() {
         .rev()
         .find(|l| l.starts_with(".loc"))
         .unwrap();
-    assert!(return_mark.contains("is_stmt 0"), "{nest:#?}");
+    assert_eq!(return_mark, ".loc 1 32 0 is_stmt 1", "{nest:#?}");
     let line_30 = nest
         .iter()
         .position(|l| l == ".loc 1 30 0 is_stmt 1")

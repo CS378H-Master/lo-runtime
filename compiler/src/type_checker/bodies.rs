@@ -156,6 +156,7 @@ pub(super) fn check_bodies(
                         formals: typed_formals(&method.formals),
                         body: TypedMethodBody::Io(op.clone()),
                         line: method.line,
+                        end_line: GENERATED_LINE,
                     });
                     continue;
                 }
@@ -188,6 +189,7 @@ pub(super) fn check_bodies(
                     stmts: typed_stmts,
                 },
                 line: method.line,
+                end_line: body.end_line,
             });
         }
 
@@ -233,6 +235,7 @@ pub(super) fn check_bodies(
                     locals: flatten_decls(&ctor.body.locals),
                     stmts: typed_stmts,
                     line: ctor.line,
+                    end_line: ctor.body.end_line,
                 });
             }
             typed_ctors

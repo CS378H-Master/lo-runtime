@@ -44,6 +44,8 @@ pub enum TypedConstructor {
         locals: Vec<TypedVar>,
         stmts: Vec<TypedStmt>,
         line: u32,
+        /// The line of the body's closing `}`.
+        end_line: u32,
     },
     /// `this.field_i = formal_i`, in field order — synthesized once here so
     /// downstream consumers don't each have to re-derive what an implicit
@@ -63,6 +65,8 @@ pub struct TypedMethodDecl {
     pub formals: Vec<TypedVar>,
     pub body: TypedMethodBody,
     pub line: u32,
+    /// The line of the body's closing `}` (`GENERATED_LINE` for IO methods).
+    pub end_line: u32,
 }
 
 pub enum TypedMethodBody {

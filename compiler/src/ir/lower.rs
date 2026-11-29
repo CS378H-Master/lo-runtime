@@ -39,10 +39,10 @@ fn lower_method(
         method.line,
     )?;
     match &method.body {
-        TypedMethodBody::UserDefined { stmts, .. } => builder.body(stmts)?,
+        TypedMethodBody::UserDefined { stmts, .. } => builder.statements(stmts)?,
         TypedMethodBody::Io(op) => builder.io_wrapper(op, method.line)?,
     }
-    builder.complete(&method.return_type, method.line)
+    builder.complete(&method.return_type, method.line, method.end_line)
 }
 
 fn lower_constructor(
@@ -50,14 +50,17 @@ fn lower_constructor(
     class: &str,
     ctor: &TypedConstructor,
 ) -> Result<FunctionIr, String> {
-    let (formals, locals, line) = match ctor {
+    let (formals, locals, line, end_line) = match ctor {
         TypedConstructor::Explicit {
             formals,
             locals,
             line,
+            end_line,
             ..
-        } => (formals.as_slice(), locals.as_slice(), *line),
-        TypedConstructor::Implicit { fields } => (fields.as_slice(), &[][..], GENERATED_LINE),
+        } => (formals.as_slice(), locals.as_slice(), *line, *end_line),
+        TypedConstructor::Implicit { fields } => {
+            (fields.as_slice(), &[][..], GENERATED_LINE, GENERATED_LINE)
+        }
     };
     let symbol = ctx.symbol(&symbols::constructor(class, formals.len()))?;
     let mut builder = Builder::new(
@@ -70,7 +73,7 @@ fn lower_constructor(
             if let Some(delegation) = delegation {
                 delegate(&mut builder, class, delegation)?;
             }
-            builder.body(stmts)?;
+            builder.statements(stmts)?;
         }
         TypedConstructor::Implicit { fields } => {
             for TypedVar { name, ty, .. } in fields {
@@ -80,7 +83,7 @@ fn lower_constructor(
             }
         }
     }
-    builder.complete(&Type::Void, line)
+    builder.complete(&Type::Void, line, end_line)
 }
 
 /// `this(...)` or `super(...)` at the start of a constructor: call the target
@@ -157,7 +160,7 @@ fn lower_startup(ctx: &mut Context<'_>) -> Result<FunctionIr, String> {
     let result = builder.call(main_method, vec![main], GENERATED_LINE);
     builder.runtime("lo_pop_frame", vec![], GENERATED_LINE)?;
     builder.finish(Terminator::Return(result), Some(GENERATED_LINE));
-    builder.complete(&Type::Int, GENERATED_LINE)
+    builder.complete(&Type::Int, GENERATED_LINE, GENERATED_LINE)
 }
 
 /// A byte count as the `i32` length the runtime takes.
@@ -186,8 +189,6 @@ struct Builder<'ctx, 'ast> {
     current: Option<BlockId>,
     bindings: HashMap<String, VirtualRegId>,
     loop_exits: Vec<BlockId>,
-    /// The line of the body's last top-level statement, for the implicit return.
-    last_statement_line: Option<u32>,
 }
 
 impl<'ctx, 'ast> Builder<'ctx, 'ast> {
@@ -215,7 +216,6 @@ impl<'ctx, 'ast> Builder<'ctx, 'ast> {
             current: None,
             bindings: HashMap::new(),
             loop_exits: vec![],
-            last_statement_line: None,
         };
         builder.current = Some(builder.block());
         if has_receiver {
@@ -252,13 +252,14 @@ impl<'ctx, 'ast> Builder<'ctx, 'ast> {
         Ok(builder)
     }
 
-    fn complete(mut self, result: &Type, line: u32) -> Result<FunctionIr, String> {
+    /// Closes the function. A void body that falls off its end gets an implicit
+    /// return, on `end_line`: the line of the body's closing `}`.
+    fn complete(mut self, result: &Type, line: u32, end_line: u32) -> Result<FunctionIr, String> {
         if self.current.is_some() {
             if *result != Type::Void {
                 return Err(format!("IR line {line}: non-void method falls through"));
             }
-            let return_line = self.last_statement_line.unwrap_or(line);
-            self.finish(Terminator::Return(None), Some(return_line));
+            self.finish(Terminator::Return(None), Some(end_line));
         }
         self.function.blocks = self
             .blocks
@@ -313,18 +314,6 @@ impl<'ctx, 'ast> Builder<'ctx, 'ast> {
             .get(name)
             .copied()
             .ok_or_else(|| format!("IR line {line}: unknown local {name}"))
-    }
-
-    /// A method or constructor body. The implicit return closing a void body
-    /// takes the line of its last top-level statement: that statement's own
-    /// code is laid out before any block it adds (a loop's exit, an if's join),
-    /// so the return is never the first code for its line. The last statement
-    /// at any depth would not do: in `while (a) { while (b) { } x = 1; }` the
-    /// outer loop's exit, holding the return, comes before `x = 1`.
-    fn body(&mut self, stmts: &[TypedStmt]) -> Result<(), String> {
-        self.statements(stmts)?;
-        self.last_statement_line = stmts.last().map(TypedStmt::line);
-        Ok(())
     }
 
     fn statements(&mut self, stmts: &[TypedStmt]) -> Result<(), String> {
