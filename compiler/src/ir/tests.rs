@@ -1530,20 +1530,43 @@ fn debug_build_line_table_follows_the_rules() {
         );
     }
 
-    // count's first statement is a while: prologue_end sits on the jump into the
-    // loop test (runs once), and the test itself is line 11's stopping point.
+    // Every method's setup block ends with a jump into the body that carries
+    // `prologue_end`: it runs once per call, after all setup, whatever the
+    // first statement is. For count, whose first statement is a while, the
+    // mark names the loop's line, and the loop test keeps line 11's own
+    // stopping point.
+    for (name, _) in declared {
+        let lines = &functions.iter().find(|(n, _)| n == name).unwrap().1;
+        let end = lines
+            .iter()
+            .position(|l| l.ends_with("prologue_end"))
+            .unwrap();
+        assert!(lines[end + 1].starts_with("jmp "), "{name}: {lines:#?}");
+    }
     let count = &functions
         .iter()
         .find(|(n, _)| n == "lo_method_4_Calc_5_count")
         .unwrap()
         .1;
-    let end = count
+    assert!(count.contains(&".loc 1 11 0 is_stmt 0 prologue_end".to_string()));
+    assert!(line_marks(count).contains(&(11, true, false)));
+
+    // Main.main's local `c` gets its default (null) before `prologue_end`, so a
+    // breakpoint on the method already sees `c = null`.
+    let main = &functions
+        .iter()
+        .find(|(n, _)| n == "lo_method_4_Main_4_main")
+        .unwrap()
+        .1;
+    let pushed = main.iter().position(|l| l == "call lo_push_frame").unwrap();
+    let end = main
         .iter()
         .position(|l| l.ends_with("prologue_end"))
         .unwrap();
-    assert_eq!(count[end], ".loc 1 11 0 is_stmt 0 prologue_end");
-    assert!(count[end + 1].starts_with("jmp "));
-    assert!(line_marks(count).contains(&(11, true, false)));
+    assert!(
+        main[pushed + 1..end].iter().any(|l| l.ends_with(", 0")),
+        "{main:#?}"
+    );
 
     // nest is void, so it ends in an implicit return, laid out (in the outer
     // loop's exit block) before line 30's code. The return is on the closing

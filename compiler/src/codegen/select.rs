@@ -55,6 +55,7 @@ pub fn select_function(
         next_block: None,
         out: vec![],
         lines: LineMarks::default(),
+        in_setup_block: false,
     };
     selector
         .function_body()
@@ -74,31 +75,30 @@ struct Selector<'a> {
     next_block: Option<BlockId>,
     out: Vec<Item>,
     lines: LineMarks,
+    /// Under `-g`, the block being emitted is a method's setup block (see
+    /// `Terminator::Jump`).
+    in_setup_block: bool,
 }
 
 /// The `-g` line marks (`.loc`) for one function. `emit` writes a mark before a
-/// machine instruction whose line differs from the last mark: the first mark
-/// for each line is that line's stopping point, and the first mark in the body
-/// carries `prologue_end`.
+/// machine instruction whose line differs from the last mark; the first mark
+/// for each line is that line's stopping point.
 #[derive(Default)]
 struct LineMarks {
     next_line: Option<u32>,
     marked_line: Option<u32>,
     stopped_lines: HashSet<u32>,
-    prologue_end_marked: bool,
 }
 
 impl LineMarks {
     /// The mark to write before an instruction on `line`, if one is needed.
     fn mark_for(&mut self, line: u32) -> Option<Item> {
-        let same_as_last_mark = self.marked_line == Some(line) && self.prologue_end_marked;
-        if line == GENERATED_LINE || same_as_last_mark {
+        if line == GENERATED_LINE || self.marked_line == Some(line) {
             return None;
         }
         self.marked_line = Some(line);
         let stopping_point = self.stopped_lines.insert(line);
-        let prologue_end = !std::mem::replace(&mut self.prologue_end_marked, true);
-        Some(line_mark(line, stopping_point, prologue_end))
+        Some(line_mark(line, stopping_point, false))
     }
 
     /// The mark at a function's first instruction: its declaration line.
@@ -135,16 +135,25 @@ impl Selector<'_> {
         }
     }
 
-    /// The first source line in `block`, for a mark that points into it.
-    fn first_line(&self, block: BlockId) -> u32 {
-        let block = &self.function.blocks[block.0];
-        block
-            .instructions
-            .iter()
-            .map(|instruction| instruction.line)
-            .find(|&line| line != GENERATED_LINE)
-            .or(block.terminator_line)
-            .unwrap_or(self.function.decl_line)
+    /// The first source line reached from `block`, for a mark that points into
+    /// it: a block with no line of its own that only jumps on (the setup block
+    /// of a method starting with a loop) gives its target's line.
+    fn first_line(&self, mut block: BlockId) -> u32 {
+        for _ in 0..self.function.blocks.len() {
+            let current = &self.function.blocks[block.0];
+            let own_line = current
+                .instructions
+                .iter()
+                .map(|instruction| instruction.line)
+                .find(|&line| line != GENERATED_LINE)
+                .or(current.terminator_line);
+            match (own_line, &current.terminator) {
+                (Some(line), _) => return line,
+                (None, Terminator::Jump(target)) => block = *target,
+                (None, _) => break,
+            }
+        }
+        self.function.decl_line
     }
 
     fn label(&self, block: BlockId) -> String {
@@ -214,6 +223,9 @@ impl Selector<'_> {
             if index > 0 {
                 self.lines.marked_line = None;
             }
+            self.in_setup_block = self.debug == DebugMode::On
+                && id == self.function.entry
+                && self.function.decl_line != GENERATED_LINE;
             for instruction in &block.instructions {
                 self.set_line(Some(instruction.line));
                 self.instruction(&instruction.kind)
@@ -565,16 +577,12 @@ impl Selector<'_> {
                 let target_is_next_block = self.next_block == Some(*target);
                 let debug = self.debug == DebugMode::On;
                 let is_break = debug && self.lines.next_line.is_some();
-                if debug
-                    && !self.lines.prologue_end_marked
-                    && self.function.decl_line != GENERATED_LINE
-                {
-                    // The body starts by jumping into a loop's test, which runs on
-                    // every pass: `prologue_end` goes on this jump, which runs once.
+                if self.in_setup_block {
+                    // The jump from setup into the body carries `prologue_end`:
+                    // it runs once per call, after setup, whatever the first
+                    // statement is (a loop's test, for one, runs every pass).
                     let line = self.first_line(*target);
                     self.out.push(line_mark(line, false, true));
-                    self.lines.prologue_end_marked = true;
-                    self.lines.next_line = None;
                     self.emit(Inst::Jmp(self.label(*target)));
                 } else if !target_is_next_block || is_break {
                     if debug && !is_break && self.lines.marked_line.is_none() {

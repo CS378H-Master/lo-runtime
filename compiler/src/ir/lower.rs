@@ -249,6 +249,14 @@ impl<'ctx, 'ast> Builder<'ctx, 'ast> {
             };
             builder.emit(InstructionKind::Copy { dst: id, src }, init_line);
         }
+        if builder.ctx.debug == DebugMode::On {
+            // Under -g the entry block holds only setup (the locals' defaults)
+            // and jumps into the body; the debugger's function breakpoint goes
+            // on that jump, which runs once per call, after all setup.
+            let body = builder.block();
+            builder.finish(Terminator::Jump(body), None);
+            builder.current = Some(body);
+        }
         Ok(builder)
     }
 
