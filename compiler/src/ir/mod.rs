@@ -148,6 +148,10 @@ pub struct FunctionIr {
     /// functions the compiler writes (`lo_entry`, implicit constructors, the
     /// preamble's IO methods).
     pub decl_line: u32,
+    /// The line of the body's closing `}` (`GENERATED_LINE` for functions the
+    /// compiler writes). Under `-g`, the hidden return at the end of a void body
+    /// is marked with it.
+    pub end_line: u32,
 }
 
 impl FunctionIr {
@@ -182,8 +186,10 @@ pub struct BasicBlock {
     pub terminator: Terminator,
     /// The source line of the terminator, when it is source code of its own: an
     /// `if`/`while` test, a `return` or `break`, or a branch inside an expression.
-    /// `None` for jumps that only connect blocks (into a loop test, an `if` join,
-    /// a loop's back edge), so they never become a debugger stopping point.
+    /// `None` for code the compiler adds: jumps that only connect blocks (out of
+    /// a method's setup block, into a loop test, to an `if` join, a loop's back
+    /// edge) and the hidden return at the end of a void body. These never become
+    /// a debugger stopping point.
     pub terminator_line: Option<u32>,
 }
 

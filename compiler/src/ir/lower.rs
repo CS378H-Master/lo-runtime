@@ -211,6 +211,7 @@ impl<'ctx, 'ast> Builder<'ctx, 'ast> {
                 blocks: vec![],
                 entry: BlockId(0),
                 decl_line: line,
+                end_line: GENERATED_LINE,
             },
             blocks: vec![],
             current: None,
@@ -250,9 +251,9 @@ impl<'ctx, 'ast> Builder<'ctx, 'ast> {
             builder.emit(InstructionKind::Copy { dst: id, src }, init_line);
         }
         if builder.ctx.debug == DebugMode::On {
-            // Under -g the entry block holds only setup (the locals' defaults)
-            // and jumps into the body; the debugger's function breakpoint goes
-            // on that jump, which runs once per call, after all setup.
+            // Under -g, the entry block is a setup block: it holds only the
+            // locals' defaults, then jumps into the body. A breakpoint on the
+            // method stops on that jump, which runs once per call, after setup.
             let body = builder.block();
             builder.finish(Terminator::Jump(body), None);
             builder.current = Some(body);
@@ -260,14 +261,16 @@ impl<'ctx, 'ast> Builder<'ctx, 'ast> {
         Ok(builder)
     }
 
-    /// Closes the function. A void body that falls off its end gets an implicit
-    /// return, on `end_line`: the line of the body's closing `}`.
+    /// Finishes building the function. If a void body reaches its end without
+    /// a `return`, this adds a hidden one. `end_line` is the line of the body's
+    /// closing `}`.
     fn complete(mut self, result: &Type, line: u32, end_line: u32) -> Result<FunctionIr, String> {
+        self.function.end_line = end_line;
         if self.current.is_some() {
             if *result != Type::Void {
                 return Err(format!("IR line {line}: non-void method falls through"));
             }
-            self.finish(Terminator::Return(None), Some(end_line));
+            self.finish(Terminator::Return(None), None);
         }
         self.function.blocks = self
             .blocks

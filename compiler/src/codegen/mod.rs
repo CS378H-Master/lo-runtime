@@ -69,11 +69,11 @@ enum Emitted<'a> {
 }
 
 /// The default build emits the IR's functions in order, then the C `main`.
-/// Under `-g`, everything the compiler writes comes first: the C `main`,
+///
+/// Under `-g`, the functions the compiler writes come first: the C `main`,
 /// `lo_entry`, implicit constructors and the preamble's IO methods. The line
-/// table only covers code from the first `.loc` on, so code placed before the
-/// first LO method maps to no source line. (A `.loc` with line 0 would not do
-/// it: the assembler drops those.)
+/// table only covers code after its first line mark, so they map to no source
+/// line. (A line mark for line 0 would not do it: the assembler drops those.)
 fn emission_order(program: &ProgramIr, debug: DebugMode) -> Vec<Emitted<'_>> {
     match debug {
         DebugMode::Off => program
@@ -83,24 +83,26 @@ fn emission_order(program: &ProgramIr, debug: DebugMode) -> Vec<Emitted<'_>> {
             .chain([Emitted::CMain])
             .collect(),
         DebugMode::On => {
-            let (generated, written): (Vec<_>, Vec<_>) = program
+            let (generated, declared): (Vec<_>, Vec<_>) = program
                 .functions
                 .iter()
                 .partition(|function| function.decl_line == GENERATED_LINE);
             std::iter::once(Emitted::CMain)
                 .chain(generated.into_iter().map(Emitted::Function))
-                .chain(written.into_iter().map(Emitted::Function))
+                .chain(declared.into_iter().map(Emitted::Function))
                 .collect()
         }
     }
 }
 
-/// Under `-g`, the top of the file: the source file the line marks refer to,
-/// then a label at the start of `.debug_line` for the debug info to point at.
-/// DWARF 5 requires entry 0 of the file list to be the compilation's own file
-/// and directory. The marks then refer to the same file as entry 1, as gcc does
-/// and as the lecture's reference output shows (`.file 1 "cross_lo3.lo"`,
-/// `.loc 1 9 0`).
+/// Under `-g`, the top of the file. It names the source file the line marks
+/// refer to, then puts a label at the start of `.debug_line` for the debug info
+/// to point at.
+///
+/// DWARF 5 (the debug-info format) requires entry 0 of the file list to be the
+/// compilation's own file and directory. The marks refer to the same file as
+/// entry 1, as gcc does and as the lecture's reference output shows
+/// (`.file 1 "cross_lo3.lo"`, `.loc 1 9 0`).
 fn line_table_header(source: &Path) -> Vec<Item> {
     let absolute = std::path::absolute(source).unwrap_or_else(|_| source.to_path_buf());
     let directory = absolute.parent().unwrap_or(Path::new("."));
