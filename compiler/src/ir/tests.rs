@@ -1423,6 +1423,14 @@ class Calc () {
                 n = (n - 1);
             }
             n = (n - 2); } }
+    void spin(int n) { while ((n > 0)) {
+            n = (n - 1);
+        } }
+    void pick(int n) {
+        if ((n > 0)) { ; } else {
+            n = 1;
+        }
+    }
 }
 ";
 
@@ -1493,11 +1501,13 @@ fn line_table_asm(debug: DebugMode) -> String {
 }
 
 /// `LINE_TABLE_SOURCE`'s methods and their declaration lines.
-const DECLARED_METHODS: [(&str, u32); 4] = [
+const DECLARED_METHODS: [(&str, u32); 6] = [
     ("lo_method_4_Main_4_main", 2),
     ("lo_method_4_Calc_5_count", 10),
     ("lo_method_4_Calc_4_skip", 20),
     ("lo_method_4_Calc_4_nest", 25),
+    ("lo_method_4_Calc_4_spin", 31),
+    ("lo_method_4_Calc_4_pick", 34),
 ];
 
 fn is_declared(name: &str) -> bool {
@@ -1533,25 +1543,58 @@ fn debug_build_emits_compiler_written_functions_first_without_marks() {
 }
 
 #[test]
-fn debug_build_starts_each_method_at_its_declaration() {
+fn debug_build_starts_each_method_at_its_declaration_without_stopping() {
     let functions = asm_functions(&line_table_asm(DebugMode::On));
     for (name, decl_line) in DECLARED_METHODS {
-        let marks = line_marks(asm_function(&functions, name));
+        let lines = asm_function(&functions, name);
         let entry = Mark {
             line: decl_line,
-            stopping_point: true,
+            stopping_point: false,
             prologue_end: false,
         };
-        assert_eq!(marks[0], entry, "{name} starts at its declaration");
+        assert_eq!(
+            line_marks(lines)[0],
+            entry,
+            "{name} starts at its declaration"
+        );
+        assert_eq!(
+            lines[1], ".cfi_startproc",
+            "{name}: the mark is before push rbp"
+        );
+    }
+    // spin's loop test is on its declaration line, and is still that line's
+    // stopping point.
+    let spin = asm_function(&functions, "lo_method_4_Calc_4_spin");
+    let loop_test = Mark {
+        line: 31,
+        stopping_point: true,
+        prologue_end: false,
+    };
+    assert!(line_marks(spin).contains(&loop_test), "{spin:#?}");
+}
+
+#[test]
+fn debug_build_has_one_prologue_end_per_method() {
+    let functions = asm_functions(&line_table_asm(DebugMode::On));
+    for (name, _) in DECLARED_METHODS {
+        let marks = line_marks(asm_function(&functions, name));
         let prologue_ends = marks.iter().filter(|mark| mark.prologue_end).count();
-        assert_eq!(prologue_ends, 1, "{name} has one prologue_end");
+        assert_eq!(prologue_ends, 1, "{name}");
+    }
+}
+
+#[test]
+fn debug_build_has_one_stopping_point_per_line() {
+    let functions = asm_functions(&line_table_asm(DebugMode::On));
+    for (name, _) in DECLARED_METHODS {
+        let marks = line_marks(asm_function(&functions, name));
         let mut stopped = std::collections::HashSet::new();
         assert!(
             marks
                 .iter()
                 .filter(|mark| mark.stopping_point)
                 .all(|mark| stopped.insert(mark.line)),
-            "{name}: one stopping point per line"
+            "{name}: {marks:#?}"
         );
     }
 }
@@ -1614,6 +1657,13 @@ fn debug_build_puts_the_hidden_return_on_the_closing_brace_without_stopping() {
         .unwrap();
     let ret = nest.iter().position(|l| l == "ret").unwrap();
     assert!(line_30 > ret, "{nest:#?}");
+    // pick's empty `then` branch jumps straight to the block holding only the
+    // hidden return: that jump also names the closing brace, line 38.
+    let pick = asm_function(&functions, "lo_method_4_Calc_4_pick");
+    let into_return = pick
+        .windows(2)
+        .any(|pair| pair[0] == ".loc 1 38 0 is_stmt 0" && pair[1].starts_with("jmp "));
+    assert!(into_return, "{pick:#?}");
 }
 
 #[test]

@@ -159,7 +159,7 @@ fn lower_startup(ctx: &mut Context<'_>) -> Result<FunctionIr, String> {
     let main_method = builder.ctx.symbol(&symbols::method("Main", "main"))?;
     let result = builder.call(main_method, vec![main], GENERATED_LINE);
     builder.runtime("lo_pop_frame", vec![], GENERATED_LINE)?;
-    builder.finish(Terminator::Return(result), Some(GENERATED_LINE));
+    builder.finish(Terminator::Return(result), None);
     builder.complete(&Type::Int, GENERATED_LINE, GENERATED_LINE)
 }
 

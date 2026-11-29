@@ -77,12 +77,13 @@ struct Selector<'a> {
 }
 
 /// The `-g` line marks (`.loc`) for one function. A line's first mark from
-/// `mark_for` is its stopping point. Code the compiler adds (jumps between
-/// blocks, the hidden return) gets a `non_stopping` mark instead.
+/// `mark_for` is its stopping point. Code the compiler adds (setup, jumps
+/// between blocks, the hidden return) gets a `non_stopping` mark instead:
+/// stopping points are statement boundaries only (DWARF Subset Reference §9.3).
 #[derive(Default)]
 struct LineMarks {
     current_line: Option<u32>,
-    marked_line: Option<u32>,
+    last_marked_line: Option<u32>,
     stopped_lines: HashSet<u32>,
     in_setup_block: bool,
 }
@@ -90,22 +91,25 @@ struct LineMarks {
 impl LineMarks {
     /// The mark to write before an instruction on `line`, if one is needed.
     fn mark_for(&mut self, line: u32) -> Option<Item> {
-        if line == GENERATED_LINE || self.marked_line == Some(line) {
-            return None;
-        }
-        self.marked_line = Some(line);
-        let stopping_point = self.stopped_lines.insert(line);
-        Some(line_mark(line, stopping_point, false))
+        let stopping_point = !self.stopped_lines.contains(&line);
+        let mark = self.mark(line, stopping_point, false)?;
+        self.stopped_lines.insert(line);
+        Some(mark)
     }
 
     /// A mark that maps the next instruction to `line` without making it a
     /// stopping point, if one is needed.
     fn non_stopping(&mut self, line: u32, prologue_end: bool) -> Option<Item> {
-        if line == GENERATED_LINE || self.marked_line == Some(line) {
+        self.mark(line, false, prologue_end)
+    }
+
+    /// No mark for line 0 or for a repeat of the last mark's line.
+    fn mark(&mut self, line: u32, stopping_point: bool, prologue_end: bool) -> Option<Item> {
+        if line == GENERATED_LINE || self.last_marked_line == Some(line) {
             return None;
         }
-        self.marked_line = Some(line);
-        Some(line_mark(line, false, prologue_end))
+        self.last_marked_line = Some(line);
+        Some(line_mark(line, stopping_point, prologue_end))
     }
 }
 
@@ -199,7 +203,9 @@ impl Selector<'_> {
             .push(Item::Directive(format!(".globl {}", self.name)));
         self.out.push(Item::Label(self.name.clone()));
         if self.debug == DebugMode::On {
-            let entry = self.lines.mark_for(self.function.decl_line);
+            // Setup code is the declaration line, but `push rbp` is no place to
+            // stop (§9.3): a breakpoint there would read garbage locals.
+            let entry = self.lines.non_stopping(self.function.decl_line, false);
             self.out.extend(entry);
         }
 
@@ -225,7 +231,7 @@ impl Selector<'_> {
             let id = BlockId(index);
             self.next_block = (index + 1 < self.function.blocks.len()).then(|| BlockId(index + 1));
             self.out.push(Item::Label(self.label(id)));
-            self.lines.marked_line = None;
+            self.lines.last_marked_line = None;
             self.lines.in_setup_block = self.debug == DebugMode::On
                 && id == self.function.entry
                 && self.function.decl_line != GENERATED_LINE;
@@ -579,10 +585,13 @@ impl Selector<'_> {
             Terminator::Jump(target) => {
                 let has_own_line = self.lines.current_line.is_some();
                 let in_setup_block = self.lines.in_setup_block;
+                // A jump with a line of its own is a `break`: it keeps its `jmp`,
+                // so that line has code to stop on.
                 if self.next_block == Some(*target) && !has_own_line && !in_setup_block {
                     return Ok(());
                 }
-                let no_mark_yet = self.debug == DebugMode::On && self.lines.marked_line.is_none();
+                let no_mark_yet =
+                    self.debug == DebugMode::On && self.lines.last_marked_line.is_none();
                 if no_mark_yet && !has_own_line {
                     // A jump with no mark before it in its block would map to
                     // whatever line precedes it in the file; it takes its target's
