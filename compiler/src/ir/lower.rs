@@ -39,7 +39,7 @@ fn lower_method(
         method.line,
     )?;
     match &method.body {
-        TypedMethodBody::UserDefined { stmts, .. } => builder.statements(stmts)?,
+        TypedMethodBody::UserDefined { stmts, .. } => builder.body(stmts)?,
         TypedMethodBody::Io(op) => builder.io_wrapper(op, method.line)?,
     }
     builder.complete(&method.return_type, method.line)
@@ -70,7 +70,7 @@ fn lower_constructor(
             if let Some(delegation) = delegation {
                 delegate(&mut builder, class, delegation)?;
             }
-            builder.statements(stmts)?;
+            builder.body(stmts)?;
         }
         TypedConstructor::Implicit { fields } => {
             for TypedVar { name, ty, .. } in fields {
@@ -186,7 +186,7 @@ struct Builder<'ctx, 'ast> {
     current: Option<BlockId>,
     bindings: HashMap<String, VirtualRegId>,
     loop_exits: Vec<BlockId>,
-    /// The line of the last statement lowered so far, for the implicit return.
+    /// The line of the body's last top-level statement, for the implicit return.
     last_statement_line: Option<u32>,
 }
 
@@ -315,12 +315,23 @@ impl<'ctx, 'ast> Builder<'ctx, 'ast> {
             .ok_or_else(|| format!("IR line {line}: unknown local {name}"))
     }
 
+    /// A method or constructor body. The implicit return closing a void body
+    /// takes the line of its last top-level statement: that statement's own
+    /// code is laid out before any block it adds (a loop's exit, an if's join),
+    /// so the return is never the first code for its line. The last statement
+    /// at any depth would not do: in `while (a) { while (b) { } x = 1; }` the
+    /// outer loop's exit, holding the return, comes before `x = 1`.
+    fn body(&mut self, stmts: &[TypedStmt]) -> Result<(), String> {
+        self.statements(stmts)?;
+        self.last_statement_line = stmts.last().map(TypedStmt::line);
+        Ok(())
+    }
+
     fn statements(&mut self, stmts: &[TypedStmt]) -> Result<(), String> {
         for stmt in stmts {
             if self.current.is_none() {
                 break;
             }
-            self.last_statement_line = Some(stmt.line());
             match stmt {
                 TypedStmt::Assign {
                     target,

@@ -1414,6 +1414,14 @@ class Calc () {
             break;
         }
     }
+    void nest(int n) {
+        while ((n > 0)) {
+            while ((n > 5)) {
+                n = (n - 1);
+            }
+            n = (n - 2);
+        }
+    }
 }
 ";
 
@@ -1492,6 +1500,7 @@ fn debug_build_line_table_follows_the_rules() {
         ("lo_method_4_Main_4_main", 2),
         ("lo_method_4_Calc_5_count", 10),
         ("lo_method_4_Calc_4_skip", 20),
+        ("lo_method_4_Calc_4_nest", 25),
     ];
     for (name, decl_line) in declared {
         let lines = &functions.iter().find(|(n, _)| n == name).expect(name).1;
@@ -1535,6 +1544,40 @@ fn debug_build_line_table_follows_the_rules() {
     assert_eq!(count[end], ".loc 1 11 0 is_stmt 0 prologue_end");
     assert!(count[end + 1].starts_with("jmp "));
     assert!(line_marks(count).contains(&(11, true, false)));
+
+    // nest is void, so it ends in an implicit return, laid out (in the outer
+    // loop's exit block) before line 30's code. The return must not take line
+    // 30's stopping point: line 30's stopping point is its own code.
+    let nest = &functions
+        .iter()
+        .find(|(n, _)| n == "lo_method_4_Calc_4_nest")
+        .unwrap()
+        .1;
+    let ret = nest.iter().position(|l| l == "ret").unwrap();
+    let return_mark = nest[..ret]
+        .iter()
+        .rev()
+        .find(|l| l.starts_with(".loc"))
+        .unwrap();
+    assert!(return_mark.contains("is_stmt 0"), "{nest:#?}");
+    let line_30 = nest
+        .iter()
+        .position(|l| l == ".loc 1 30 0 is_stmt 1")
+        .unwrap();
+    assert!(nest[line_30 + 1] != "ret", "{nest:#?}");
+
+    // No block starts with an unmarked jump, which would map to whatever line
+    // precedes it in the file.
+    for (name, lines) in &functions[first_user..] {
+        for pair in lines.windows(2) {
+            let starts_block = pair[0].starts_with(".L") && pair[0].ends_with(':');
+            assert!(
+                !(starts_block && pair[1].starts_with("jmp ")),
+                "{name}: unmarked jump after {}",
+                pair[0]
+            );
+        }
+    }
 
     // skip's `break` would fall through to the loop exit: it keeps a jump so
     // line 22 has code to stop on.

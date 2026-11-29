@@ -590,6 +590,14 @@ impl Selector<'_> {
                 } else if !falls_through || (debug && self.lines.pending.is_some()) {
                     // Under -g a `break` keeps its jump even when it falls
                     // through, so its line has code to stop on.
+                    if debug && self.lines.pending.is_none() && self.lines.last.is_none() {
+                        // A connecting jump that is its block's first code would
+                        // map to whatever line precedes it in the file; map it to
+                        // where it goes instead (never a stopping point).
+                        let line = self.first_line(*target);
+                        self.out.push(loc(line, false, false));
+                        self.lines.last = Some(line);
+                    }
                     self.emit(Inst::Jmp(self.label(*target)));
                 }
             }
