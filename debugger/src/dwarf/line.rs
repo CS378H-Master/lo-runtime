@@ -21,9 +21,32 @@ pub fn parse(data: &[u8], strings: &StringSections<'_>) -> Result<LineTable> {
         ));
     }
 
+    let (encoding, files) = read_header(&mut program, strings)?;
+    let rows = read_rows(&mut program, &encoding, files.len())?;
+    Ok(LineTable { files, rows })
+}
+
+struct LineEncoding {
+    min_instruction_length: u8,
+    default_is_stmt: bool,
+    line_base: i64,
+    line_range: u8,
+    opcode_base: u8,
+}
+
+impl LineEncoding {
+    fn special_address_delta(&self, adjusted_opcode: u8) -> u64 {
+        u64::from(adjusted_opcode / self.line_range) * u64::from(self.min_instruction_length)
+    }
+}
+
+fn read_header<'a>(
+    program: &mut Reader<'a>,
+    strings: &StringSections<'a>,
+) -> Result<(LineEncoding, Vec<String>)> {
     let header_length = program.u32()?;
     let mut header = program.subreader(header_length as usize)?;
-    let min_instruction = header.u8()?;
+    let min_instruction_length = header.u8()?;
     if header.u8()? != 1 {
         return Err(Error::Unsupported(
             "multiple operations per line-program instruction".into(),
@@ -37,7 +60,7 @@ pub fn parse(data: &[u8], strings: &StringSections<'_>) -> Result<LineTable> {
     let line_base = i64::from(header.i8()?);
     let line_range = header.u8()?;
     let opcode_base = header.u8()?;
-    if min_instruction == 0 || line_range == 0 || opcode_base == 0 {
+    if min_instruction_length == 0 || line_range == 0 || opcode_base == 0 {
         return Err(header.error("zero instruction length, line range, or opcode base"));
     }
     header.bytes(usize::from(opcode_base - 1))?; // Standard opcode operand counts.
@@ -46,121 +69,67 @@ pub fn parse(data: &[u8], strings: &StringSections<'_>) -> Result<LineTable> {
     if !header.is_empty() {
         return Err(header.error("extra bytes in the line header"));
     }
+    Ok((
+        LineEncoding {
+            min_instruction_length,
+            default_is_stmt,
+            line_base,
+            line_range,
+            opcode_base,
+        },
+        files,
+    ))
+}
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowAction {
+    Continue,
+    Emit,
+    EndSequence,
+}
+
+fn read_rows(
+    program: &mut Reader<'_>,
+    encoding: &LineEncoding,
+    file_count: usize,
+) -> Result<Vec<LineRow>> {
     let mut rows: Vec<LineRow> = Vec::new();
-    let mut state = State::new(default_is_stmt);
-    let mut active = false;
+    let mut state = LineState::new(encoding.default_is_stmt);
+    let mut sequence_open = false;
     while !program.is_empty() {
-        active = true;
-        let opcode = program.u8()?;
-        let (emit, end_sequence) = match opcode {
-            0 => {
-                let length = program.uleb()?;
-                let length = usize::try_from(length)
-                    .map_err(|_| program.error("extended opcode length overflow"))?;
-                let mut instruction = program.subreader(length)?;
-                let emit = match instruction.u8()? {
-                    1 => true, // end_sequence
-                    2 => {
-                        // set_address
-                        state.address = instruction.u64()?;
-                        false
-                    }
-                    4 => {
-                        // set_discriminator
-                        instruction.uleb()?;
-                        false
-                    }
-                    code => return Err(Error::Unsupported(format!("DW_LNE opcode {code}"))),
-                };
-                if !instruction.is_empty() {
-                    return Err(instruction.error("extra bytes in extended opcode"));
-                }
-                (emit, emit)
-            }
-            special if special >= opcode_base => {
-                let adjusted = special - opcode_base;
-                state.advance_address(
-                    u64::from(adjusted / line_range) * u64::from(min_instruction),
-                    &program,
-                )?;
-                state.advance_line(line_base + i64::from(adjusted % line_range), &program)?;
-                (true, false)
-            }
-            1 => (true, false), // copy
-            standard => {
-                match standard {
-                    2 => {
-                        // advance_pc
-                        let units = program.uleb()?;
-                        let bytes = units
-                            .checked_mul(u64::from(min_instruction))
-                            .ok_or_else(|| program.error("address delta overflow"))?;
-                        state.advance_address(bytes, &program)?;
-                    }
-                    3 => {
-                        // advance_line
-                        let delta = program.sleb()?;
-                        state.advance_line(delta, &program)?;
-                    }
-                    4 => {
-                        // set_file
-                        state.file = usize::try_from(program.uleb()?)
-                            .map_err(|_| program.error("file index overflow"))?;
-                    }
-                    5 | 12 => {
-                        // set_column / set_isa
-                        program.uleb()?;
-                    }
-                    6 => state.is_stmt = !state.is_stmt, // negate_stmt
-                    7 | 11 => {}                         // set_basic_block / set_epilogue_begin
-                    8 => {
-                        // const_add_pc
-                        let bytes = u64::from((255 - opcode_base) / line_range)
-                            * u64::from(min_instruction);
-                        state.advance_address(bytes, &program)?;
-                    }
-                    9 => {
-                        // fixed_advance_pc
-                        let bytes = program.u16()?;
-                        state.advance_address(bytes.into(), &program)?;
-                    }
-                    10 => state.prologue_end = true,
-                    other => return Err(Error::Unsupported(format!("DW_LNS opcode {other}"))),
-                }
-                (false, false)
-            }
-        };
-        if emit {
-            if state.file >= files.len() {
-                return Err(program.error("file index outside the file table"));
-            }
-            if rows
-                .last()
-                .is_some_and(|row| !row.end_sequence && row.address > state.address)
-            {
-                return Err(program.error("line addresses decrease within a sequence"));
-            }
-            rows.push(LineRow {
-                address: state.address,
-                file: state.file,
-                line: u32::try_from(state.line)
-                    .map_err(|_| program.error("line number outside u32"))?,
-                is_stmt: state.is_stmt,
-                prologue_end: state.prologue_end,
-                end_sequence,
-            });
+        let action = state.execute(program, encoding)?;
+        sequence_open = action != RowAction::EndSequence;
+        if action == RowAction::Continue {
+            continue;
+        }
+        if state.file >= file_count {
+            return Err(program.error("file index outside the file table"));
+        }
+        if rows
+            .last()
+            .is_some_and(|row| !row.end_sequence && row.address > state.address)
+        {
+            return Err(program.error("line addresses decrease within a sequence"));
+        }
+        rows.push(LineRow {
+            address: state.address,
+            file: state.file,
+            line: u32::try_from(state.line)
+                .map_err(|_| program.error("line number outside u32"))?,
+            is_stmt: state.is_stmt,
+            prologue_end: state.prologue_end,
+            end_sequence: !sequence_open,
+        });
+        if sequence_open {
             state.prologue_end = false;
-            if end_sequence {
-                state = State::new(default_is_stmt);
-                active = false;
-            }
+        } else {
+            state = LineState::new(encoding.default_is_stmt);
         }
     }
-    if active {
+    if sequence_open {
         return Err(program.error("line sequence has no end_sequence"));
     }
-    Ok(LineTable { files, rows })
+    Ok(rows)
 }
 
 fn read_paths<'a>(input: &mut Reader<'a>, strings: &StringSections<'a>) -> Result<Vec<String>> {
@@ -198,7 +167,7 @@ fn read_paths<'a>(input: &mut Reader<'a>, strings: &StringSections<'a>) -> Resul
     Ok(paths)
 }
 
-struct State {
+struct LineState {
     address: u64,
     file: usize,
     line: i64,
@@ -206,7 +175,7 @@ struct State {
     prologue_end: bool,
 }
 
-impl State {
+impl LineState {
     fn new(is_stmt: bool) -> Self {
         Self {
             address: 0,
@@ -215,6 +184,86 @@ impl State {
             is_stmt,
             prologue_end: false,
         }
+    }
+
+    fn execute(&mut self, program: &mut Reader<'_>, encoding: &LineEncoding) -> Result<RowAction> {
+        let opcode = program.u8()?;
+        if opcode == 0 {
+            return self.execute_extended(program);
+        }
+        if opcode >= encoding.opcode_base {
+            let adjusted = opcode - encoding.opcode_base;
+            self.advance_address(encoding.special_address_delta(adjusted), program)?;
+            self.advance_line(
+                encoding.line_base + i64::from(adjusted % encoding.line_range),
+                program,
+            )?;
+            return Ok(RowAction::Emit);
+        }
+        match opcode {
+            1 => return Ok(RowAction::Emit), // DW_LNS_copy
+            2 => {
+                // DW_LNS_advance_pc
+                let units = program.uleb()?;
+                let bytes = units
+                    .checked_mul(u64::from(encoding.min_instruction_length))
+                    .ok_or_else(|| program.error("address delta overflow"))?;
+                self.advance_address(bytes, program)?;
+            }
+            3 => {
+                // DW_LNS_advance_line
+                let delta = program.sleb()?;
+                self.advance_line(delta, program)?;
+            }
+            4 => {
+                // DW_LNS_set_file
+                self.file = usize::try_from(program.uleb()?)
+                    .map_err(|_| program.error("file index overflow"))?;
+            }
+            5 | 12 => {
+                // DW_LNS_set_column / DW_LNS_set_isa
+                program.uleb()?;
+            }
+            6 => self.is_stmt = !self.is_stmt, // DW_LNS_negate_stmt
+            7 | 11 => {}                       // DW_LNS_set_basic_block / DW_LNS_set_epilogue_begin
+            8 => {
+                // DW_LNS_const_add_pc
+                let adjusted = u8::MAX - encoding.opcode_base;
+                self.advance_address(encoding.special_address_delta(adjusted), program)?;
+            }
+            9 => {
+                // DW_LNS_fixed_advance_pc
+                let bytes = program.u16()?;
+                self.advance_address(bytes.into(), program)?;
+            }
+            10 => self.prologue_end = true, // DW_LNS_set_prologue_end
+            other => return Err(Error::Unsupported(format!("DW_LNS opcode {other}"))),
+        }
+        Ok(RowAction::Continue)
+    }
+
+    fn execute_extended(&mut self, program: &mut Reader<'_>) -> Result<RowAction> {
+        let length = usize::try_from(program.uleb()?)
+            .map_err(|_| program.error("extended opcode length overflow"))?;
+        let mut instruction = program.subreader(length)?;
+        let action = match instruction.u8()? {
+            1 => RowAction::EndSequence, // DW_LNE_end_sequence
+            2 => {
+                // DW_LNE_set_address
+                self.address = instruction.u64()?;
+                RowAction::Continue
+            }
+            4 => {
+                // DW_LNE_set_discriminator
+                instruction.uleb()?;
+                RowAction::Continue
+            }
+            code => return Err(Error::Unsupported(format!("DW_LNE opcode {code}"))),
+        };
+        if !instruction.is_empty() {
+            return Err(instruction.error("extra bytes in extended opcode"));
+        }
+        Ok(action)
     }
 
     fn advance_address(&mut self, delta: u64, input: &Reader<'_>) -> Result<()> {

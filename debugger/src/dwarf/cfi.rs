@@ -6,14 +6,33 @@ use super::reader::Reader;
 use crate::error::{Error, Result};
 use crate::model::{Addr, CfaRule, RegRule, UnwindRow};
 
-struct Encoding;
+const DW_EH_PE_ABSPTR: u8 = 0;
+const DW_EH_PE_PCREL: u8 = 0x10;
+const DW_EH_PE_INDIRECT: u8 = 0x80;
+const DW_EH_PE_OMIT: u8 = 0xff;
 
-impl Encoding {
-    const ABS_PTR: u8 = 0;
-    const PC_RELATIVE: u8 = 0x10;
-    const INDIRECT: u8 = 0x80;
-    const OMIT: u8 = 0xff;
-}
+const DW_CFA_NOP: u8 = 0x00;
+const DW_CFA_SET_LOC: u8 = 0x01;
+const DW_CFA_ADVANCE_LOC1: u8 = 0x02;
+const DW_CFA_ADVANCE_LOC2: u8 = 0x03;
+const DW_CFA_ADVANCE_LOC4: u8 = 0x04;
+const DW_CFA_OFFSET_EXTENDED: u8 = 0x05;
+const DW_CFA_RESTORE_EXTENDED: u8 = 0x06;
+const DW_CFA_UNDEFINED: u8 = 0x07;
+const DW_CFA_SAME_VALUE: u8 = 0x08;
+const DW_CFA_REGISTER: u8 = 0x09;
+const DW_CFA_REMEMBER_STATE: u8 = 0x0a;
+const DW_CFA_RESTORE_STATE: u8 = 0x0b;
+const DW_CFA_DEF_CFA: u8 = 0x0c;
+const DW_CFA_DEF_CFA_REGISTER: u8 = 0x0d;
+const DW_CFA_DEF_CFA_OFFSET: u8 = 0x0e;
+const DW_CFA_OFFSET_EXTENDED_SF: u8 = 0x11;
+const DW_CFA_DEF_CFA_SF: u8 = 0x12;
+const DW_CFA_DEF_CFA_OFFSET_SF: u8 = 0x13;
+const DW_CFA_VAL_OFFSET: u8 = 0x14;
+const DW_CFA_VAL_OFFSET_SF: u8 = 0x15;
+const DW_CFA_GNU_ARGS_SIZE: u8 = 0x2e;
+const DW_CFA_GNU_NEGATIVE_OFFSET_EXTENDED: u8 = 0x2f;
 
 #[derive(Debug)]
 struct Instructions {
@@ -99,8 +118,14 @@ impl Cfi {
             return Ok(None);
         };
         let cie = &self.cies[fde.cie];
-        let mut initial = State::default();
-        execute(&cie.initial, cie, &mut initial, &State::default(), None)?;
+        let mut initial = FrameRules::default();
+        execute(
+            &cie.initial,
+            cie,
+            &mut initial,
+            &FrameRules::default(),
+            None,
+        )?;
         let mut state = initial.clone();
         execute(
             &fde.instructions,
@@ -143,7 +168,7 @@ fn parse_cie(input: &mut Reader<'_>, record_addr: Addr) -> Result<Cie> {
     } else {
         register(input)?
     };
-    let mut pointer_encoding = Encoding::ABS_PTR;
+    let mut pointer_encoding = DW_EH_PE_ABSPTR;
     let has_augmentation_length = augmentation.starts_with('z');
     if let Some(fields) = augmentation.strip_prefix('z') {
         let length = input.uleb()?;
@@ -153,8 +178,9 @@ fn parse_cie(input: &mut Reader<'_>, record_addr: Addr) -> Result<Cie> {
         for field in fields.chars() {
             match field {
                 'L' => {
+                    // Skip the LSDA encoding. Unwinding needs only the FDE pointers.
                     payload.u8()?;
-                } // LSDA encoding, not needed to unwind.
+                }
                 'R' => pointer_encoding = payload.u8()?,
                 'P' => {
                     // Consume the personality pointer representation. Its value
@@ -216,14 +242,14 @@ fn read_instructions(input: &mut Reader<'_>, record_addr: Addr) -> Result<Instru
 }
 
 fn read_pointer(input: &mut Reader<'_>, encoding: u8, address: Addr) -> Result<Addr> {
-    if encoding & Encoding::INDIRECT != 0 {
+    if encoding & DW_EH_PE_INDIRECT != 0 {
         return Err(Error::Unsupported(format!(
             "indirect FDE pointer encoding 0x{encoding:02x}"
         )));
     }
     let base = match encoding & 0x70 {
-        Encoding::ABS_PTR => 0,
-        Encoding::PC_RELATIVE => add_address(address, input.pos() as u64, input)?,
+        DW_EH_PE_ABSPTR => 0,
+        DW_EH_PE_PCREL => add_address(address, input.pos() as u64, input)?,
         _ => {
             return Err(Error::Unsupported(format!(
                 "FDE pointer encoding 0x{encoding:02x}"
@@ -236,7 +262,7 @@ fn read_pointer(input: &mut Reader<'_>, encoding: u8, address: Addr) -> Result<A
 }
 
 fn read_scalar(input: &mut Reader<'_>, encoding: u8) -> Result<i128> {
-    if encoding == Encoding::OMIT {
+    if encoding == DW_EH_PE_OMIT {
         return Err(input.error("missing encoded pointer"));
     }
     Ok(match encoding & 0x0f {
@@ -258,12 +284,12 @@ fn read_scalar(input: &mut Reader<'_>, encoding: u8) -> Result<i128> {
 }
 
 #[derive(Clone, Default)]
-struct State {
+struct FrameRules {
     cfa: Option<CfaRule>,
     rules: BTreeMap<u16, RegRule>,
 }
 
-impl State {
+impl FrameRules {
     fn restore(&mut self, reg: u16, initial: &Self) {
         if let Some(&rule) = initial.rules.get(&reg) {
             self.rules.insert(reg, rule);
@@ -283,126 +309,132 @@ impl State {
 fn execute(
     instructions: &Instructions,
     cie: &Cie,
-    state: &mut State,
-    initial: &State,
+    state: &mut FrameRules,
+    initial: &FrameRules,
     range: Option<(Addr, Addr)>,
 ) -> Result<()> {
     let mut input = Reader::new(&instructions.bytes, ".eh_frame instructions");
-    let (mut address, target) = range.unwrap_or((0, u64::MAX));
+    let mut address = range.map_or(0, |(start, _)| start);
     let mut saved = Vec::new();
 
     while !input.is_empty() {
         let opcode = input.u8()?;
+        // The three compact opcode classes carry a six-bit operand.
         let operand = u16::from(opcode & 0x3f);
-        let next_address = match opcode & 0xc0 {
-            0x40 => Some(advance(address, operand.into(), cie, &input)?),
-            0x80 => {
+        let next_address = match opcode {
+            0x40..=0x7f => {
+                // DW_CFA_advance_loc
+                advance_code_location(address, operand.into(), cie, &input)?
+            }
+            0x80..=0xbf => {
+                // DW_CFA_offset
                 let factor = input.uleb()?;
-                let offset = factored(i128::from(factor), cie, &input)?;
+                let offset = scale_data_offset(i128::from(factor), cie, &input)?;
                 state.rules.insert(operand, RegRule::Offset(offset));
-                None
+                continue;
             }
-            0xc0 => {
+            0xc0..=0xff => {
+                // DW_CFA_restore
                 state.restore(operand, initial);
-                None
+                continue;
             }
-            _ => match opcode {
-                0x01 => Some(read_pointer(
-                    &mut input,
-                    cie.pointer_encoding,
-                    instructions.address,
-                )?),
-                0x02..=0x04 => {
-                    let units = match opcode {
-                        0x02 => u64::from(input.u8()?),
-                        0x03 => u64::from(input.u16()?),
-                        _ => u64::from(input.u32()?),
-                    };
-                    Some(advance(address, units, cie, &input)?)
-                }
-                _ => {
-                    apply(opcode, &mut input, cie, state, initial, &mut saved)?;
-                    None
-                }
-            },
+            DW_CFA_SET_LOC => read_pointer(&mut input, cie.pointer_encoding, instructions.address)?,
+            DW_CFA_ADVANCE_LOC1..=DW_CFA_ADVANCE_LOC4 => {
+                let units = match opcode {
+                    DW_CFA_ADVANCE_LOC1 => u64::from(input.u8()?),
+                    DW_CFA_ADVANCE_LOC2 => u64::from(input.u16()?),
+                    _ => u64::from(input.u32()?),
+                };
+                advance_code_location(address, units, cie, &input)?
+            }
+            _ => {
+                apply_rule(opcode, &mut input, cie, state, initial, &mut saved)?;
+                continue;
+            }
         };
-        if let Some(next) = next_address {
-            if range.is_none() || next < address {
-                return Err(input.error("invalid instruction location change"));
-            }
-            if target < next {
-                return Ok(());
-            }
-            address = next;
+        // CIE instructions establish initial rules without changing the PC.
+        let Some((_, target_pc)) = range else {
+            return Err(input.error("invalid instruction location change"));
+        };
+        if next_address < address {
+            return Err(input.error("invalid instruction location change"));
         }
+        if target_pc < next_address {
+            return Ok(());
+        }
+        address = next_address;
     }
     Ok(())
 }
 
-fn apply(
+fn apply_rule(
     opcode: u8,
     input: &mut Reader<'_>,
     cie: &Cie,
-    state: &mut State,
-    initial: &State,
-    saved: &mut Vec<State>,
+    state: &mut FrameRules,
+    initial: &FrameRules,
+    saved: &mut Vec<FrameRules>,
 ) -> Result<()> {
     match opcode {
-        0x00 => {} // nop
-        0x05 | 0x11 | 0x14 | 0x15 | 0x2f => {
+        DW_CFA_NOP => {}
+        DW_CFA_OFFSET_EXTENDED
+        | DW_CFA_OFFSET_EXTENDED_SF
+        | DW_CFA_VAL_OFFSET
+        | DW_CFA_VAL_OFFSET_SF
+        | DW_CFA_GNU_NEGATIVE_OFFSET_EXTENDED => {
             let reg = register(input)?;
             let factor = match opcode {
-                0x11 | 0x15 => i128::from(input.sleb()?),
-                0x2f => -i128::from(input.uleb()?), // GNU_negative_offset_extended
+                DW_CFA_OFFSET_EXTENDED_SF | DW_CFA_VAL_OFFSET_SF => i128::from(input.sleb()?),
+                DW_CFA_GNU_NEGATIVE_OFFSET_EXTENDED => -i128::from(input.uleb()?),
                 _ => i128::from(input.uleb()?),
             };
-            let offset = factored(factor, cie, input)?;
-            let rule = if matches!(opcode, 0x14 | 0x15) {
+            let offset = scale_data_offset(factor, cie, input)?;
+            let rule = if matches!(opcode, DW_CFA_VAL_OFFSET | DW_CFA_VAL_OFFSET_SF) {
                 RegRule::ValOffset(offset)
             } else {
                 RegRule::Offset(offset)
             };
             state.rules.insert(reg, rule);
         }
-        0x06 => state.restore(register(input)?, initial), // restore_extended
-        0x07 | 0x08 => {
+        DW_CFA_RESTORE_EXTENDED => state.restore(register(input)?, initial),
+        DW_CFA_UNDEFINED | DW_CFA_SAME_VALUE => {
             let reg = register(input)?;
-            let rule = if opcode == 0x07 {
+            let rule = if opcode == DW_CFA_UNDEFINED {
                 RegRule::Undefined
             } else {
                 RegRule::SameValue
             };
             state.rules.insert(reg, rule);
         }
-        0x09 => {
+        DW_CFA_REGISTER => {
             let reg = register(input)?;
             let source = register(input)?;
             state.rules.insert(reg, RegRule::Register(source));
         }
-        0x0a => saved.push(state.clone()),
-        0x0b => {
+        DW_CFA_REMEMBER_STATE => saved.push(state.clone()),
+        DW_CFA_RESTORE_STATE => {
             *state = saved
                 .pop()
                 .ok_or_else(|| input.error("restore_state without remember_state"))?
         }
-        0x0c | 0x12 => {
+        DW_CFA_DEF_CFA | DW_CFA_DEF_CFA_SF => {
             let reg = register(input)?;
-            let offset = cfa_offset(input, cie, opcode == 0x12)?;
+            let offset = cfa_offset(input, cie, opcode == DW_CFA_DEF_CFA_SF)?;
             state.cfa = Some(CfaRule::RegOffset { reg, offset });
         }
-        0x0d => {
+        DW_CFA_DEF_CFA_REGISTER => {
             let reg = register(input)?;
             let (_, offset) = state.cfa_parts(input)?;
             state.cfa = Some(CfaRule::RegOffset { reg, offset });
         }
-        0x0e | 0x13 => {
+        DW_CFA_DEF_CFA_OFFSET | DW_CFA_DEF_CFA_OFFSET_SF => {
             let (reg, _) = state.cfa_parts(input)?;
-            let offset = cfa_offset(input, cie, opcode == 0x13)?;
+            let offset = cfa_offset(input, cie, opcode == DW_CFA_DEF_CFA_OFFSET_SF)?;
             state.cfa = Some(CfaRule::RegOffset { reg, offset });
         }
-        0x2e => {
+        DW_CFA_GNU_ARGS_SIZE => {
             input.uleb()?;
-        } // GNU_args_size changes no recovery rule.
+        } // Argument size changes no recovery rule.
         _ => return Err(Error::Unsupported(format!("DW_CFA opcode 0x{opcode:02x}"))),
     }
     Ok(())
@@ -415,13 +447,13 @@ fn register(input: &mut Reader<'_>) -> Result<u16> {
 fn cfa_offset(input: &mut Reader<'_>, cie: &Cie, scaled: bool) -> Result<i64> {
     if scaled {
         let factor = input.sleb()?;
-        factored(factor.into(), cie, input)
+        scale_data_offset(factor.into(), cie, input)
     } else {
         i64::try_from(input.uleb()?).map_err(|_| input.error("CFA offset outside i64"))
     }
 }
 
-fn factored(factor: i128, cie: &Cie, input: &Reader<'_>) -> Result<i64> {
+fn scale_data_offset(factor: i128, cie: &Cie, input: &Reader<'_>) -> Result<i64> {
     i64::try_from(factor * i128::from(cie.data_alignment))
         .map_err(|_| input.error("factored offset outside i64"))
 }
@@ -431,7 +463,7 @@ fn add_address(base: Addr, delta: u64, input: &Reader<'_>) -> Result<Addr> {
         .ok_or_else(|| input.error("address overflow"))
 }
 
-fn advance(address: Addr, units: u64, cie: &Cie, input: &Reader<'_>) -> Result<Addr> {
+fn advance_code_location(address: Addr, units: u64, cie: &Cie, input: &Reader<'_>) -> Result<Addr> {
     let delta = units
         .checked_mul(cie.code_alignment)
         .ok_or_else(|| input.error("instruction advance overflow"))?;

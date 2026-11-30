@@ -6,6 +6,7 @@ use crate::model::{Addr, Symbol, SymbolKind};
 
 const ELF64_SECTION_SIZE: u64 = 64;
 const ELF64_SYMBOL_SIZE: u64 = 24;
+const SHT_NULL: u32 = 0;
 const SHT_SYMTAB: u32 = 2;
 const SHT_STRTAB: u32 = 3;
 const SHT_NOBITS: u32 = 8;
@@ -21,9 +22,16 @@ pub struct Section {
 }
 
 struct SectionHeader {
-    name: u32,
+    name_offset: u32,
     section: Section,
-    link: u32,
+    linked_section: u32,
+    entry_size: u64,
+}
+
+#[derive(Debug)]
+struct SymbolTable {
+    section_index: usize,
+    string_table_index: usize,
     entry_size: u64,
 }
 
@@ -34,7 +42,7 @@ pub struct ElfFile {
     pub elf_type: u16,
     pub entry: Addr,
     pub sections: Vec<Section>,
-    symbol_table: Option<(usize, usize, u64)>,
+    symbol_table: Option<SymbolTable>,
 }
 
 impl ElfFile {
@@ -65,66 +73,15 @@ impl ElfFile {
         let section_offset = header.u64()?;
         header.bytes(10)?; // Flags and program-header metadata.
         let section_size = u64::from(header.u16()?);
-        let mut count = u64::from(header.u16()?);
-        let mut name_index = u32::from(header.u16()?);
-
-        let mut sections = Vec::new();
-        let mut symbol_table = None;
-        if section_offset != 0 {
-            if section_size != ELF64_SECTION_SIZE {
-                return Err(Error::parse("ELF section table", "unexpected header size"));
-            }
-            let first = section_header(file_range(&data, section_offset, section_size)?)?;
-            if count == 0 {
-                count = first.section.size;
-            }
-            if name_index == 0xffff {
-                name_index = first.link;
-            }
-            let size = section_size
-                .checked_mul(count)
-                .ok_or_else(|| Error::parse("ELF section table", "size overflow"))?;
-            let table = file_range(&data, section_offset, size)?;
-            let headers: Vec<_> = table
-                .as_chunks::<{ ELF64_SECTION_SIZE as usize }>()
-                .0
-                .iter()
-                .map(|bytes| section_header(bytes))
-                .collect::<Result<_>>()?;
-            let names = if name_index == 0 {
-                &[][..]
-            } else {
-                let names = headers.get(name_index as usize).ok_or_else(|| {
-                    Error::parse("ELF section table", "invalid section name table index")
-                })?;
-                if names.section.kind != SHT_STRTAB {
-                    return Err(Error::parse(
-                        "ELF section table",
-                        "section names do not reference a string table",
-                    ));
-                }
-                file_range(&data, names.section.offset, names.section.size)?
-            };
-
-            for (index, mut item) in headers.into_iter().enumerate() {
-                if index != 0 && item.section.kind != SHT_NOBITS {
-                    file_range(&data, item.section.offset, item.section.size)?;
-                }
-                if item.name != 0 {
-                    item.section.name =
-                        str_at(names, u64::from(item.name), "ELF section names")?.into();
-                }
-                if item.section.kind == SHT_SYMTAB && item.section.name == ".symtab" {
-                    symbol_table = Some((index, item.link as usize, item.entry_size));
-                }
-                sections.push(item.section);
-            }
-        } else if count != 0 || name_index != 0 {
-            return Err(Error::parse(
-                "ELF section table",
-                "missing section header offset",
-            ));
-        }
+        let section_count = u64::from(header.u16()?);
+        let section_name_index = u32::from(header.u16()?);
+        let (sections, symbol_table) = read_sections(
+            &data,
+            section_offset,
+            section_size,
+            section_count,
+            section_name_index,
+        )?;
         Ok(Self {
             data,
             elf_type,
@@ -140,7 +97,7 @@ impl ElfFile {
 
     /// SHT_NOBITS has a logical size but occupies no bytes in the file.
     pub fn section_data(&self, section: &Section) -> &[u8] {
-        if matches!(section.kind, 0 | SHT_NOBITS) {
+        if matches!(section.kind, SHT_NULL | SHT_NOBITS) {
             return &[];
         }
         file_range(&self.data, section.offset, section.size).unwrap_or(&[])
@@ -154,16 +111,17 @@ impl ElfFile {
     }
 
     pub fn symbols(&self) -> Result<Vec<Symbol>> {
-        let (sym_index, string_index, entry_size) = self
+        let table = self
             .symbol_table
+            .as_ref()
             .ok_or_else(|| Error::parse(".symtab", "section not present"))?;
-        let symbols = &self.sections[sym_index];
+        let symbols = &self.sections[table.section_index];
         let strings = self
             .sections
-            .get(string_index)
+            .get(table.string_table_index)
             .filter(|s| s.kind == SHT_STRTAB)
             .ok_or_else(|| Error::parse(".symtab", "invalid linked string table"))?;
-        if entry_size != ELF64_SYMBOL_SIZE || !symbols.size.is_multiple_of(entry_size) {
+        if table.entry_size != ELF64_SYMBOL_SIZE || !symbols.size.is_multiple_of(table.entry_size) {
             return Err(Error::parse(
                 ".symtab",
                 "invalid entry size or truncated table",
@@ -171,7 +129,7 @@ impl ElfFile {
         }
         let strings = self.section_data(strings);
         self.section_data(symbols)
-            .chunks_exact(entry_size as usize)
+            .chunks_exact(table.entry_size as usize)
             .map(|bytes| {
                 let mut symbol = Reader::new(bytes, ".symtab");
                 let offset = symbol.u32()?;
@@ -195,19 +153,98 @@ impl ElfFile {
     }
 }
 
-fn section_header(bytes: &[u8]) -> Result<SectionHeader> {
+fn read_sections(
+    data: &[u8],
+    offset: u64,
+    entry_size: u64,
+    mut count: u64,
+    mut name_table_index: u32,
+) -> Result<(Vec<Section>, Option<SymbolTable>)> {
+    if offset == 0 {
+        if count != 0 || name_table_index != 0 {
+            return Err(Error::parse(
+                "ELF section table",
+                "missing section header offset",
+            ));
+        }
+        return Ok((Vec::new(), None));
+    }
+    if entry_size != ELF64_SECTION_SIZE {
+        return Err(Error::parse("ELF section table", "unexpected header size"));
+    }
+
+    // The reserved header at index zero carries extended table indices.
+    let first = read_section_header(file_range(data, offset, entry_size)?)?;
+    if count == 0 {
+        count = first.section.size;
+    }
+    if name_table_index == 0xffff {
+        name_table_index = first.linked_section;
+    }
+    let table_size = entry_size
+        .checked_mul(count)
+        .ok_or_else(|| Error::parse("ELF section table", "size overflow"))?;
+    let headers: Vec<_> = file_range(data, offset, table_size)?
+        .as_chunks::<{ ELF64_SECTION_SIZE as usize }>()
+        .0
+        .iter()
+        .map(|bytes| read_section_header(bytes))
+        .collect::<Result<_>>()?;
+    let names = section_names(data, &headers, name_table_index)?;
+
+    let mut sections = Vec::new();
+    let mut symbol_table = None;
+    for (index, header) in headers.into_iter().enumerate() {
+        let mut section = header.section;
+        if index != 0 && section.kind != SHT_NOBITS {
+            file_range(data, section.offset, section.size)?;
+        }
+        if header.name_offset != 0 {
+            section.name =
+                str_at(names, u64::from(header.name_offset), "ELF section names")?.into();
+        }
+        if section.kind == SHT_SYMTAB && section.name == ".symtab" {
+            symbol_table = Some(SymbolTable {
+                section_index: index,
+                string_table_index: header.linked_section as usize,
+                entry_size: header.entry_size,
+            });
+        }
+        sections.push(section);
+    }
+    Ok((sections, symbol_table))
+}
+
+fn section_names<'a>(data: &'a [u8], headers: &[SectionHeader], index: u32) -> Result<&'a [u8]> {
+    if index == 0 {
+        return Ok(&[]);
+    }
+    let header = headers
+        .get(index as usize)
+        .ok_or_else(|| Error::parse("ELF section table", "invalid section name table index"))?;
+    let table = &header.section;
+    if table.kind != SHT_STRTAB {
+        return Err(Error::parse(
+            "ELF section table",
+            "section names do not reference a string table",
+        ));
+    }
+    file_range(data, table.offset, table.size)
+}
+
+fn read_section_header(bytes: &[u8]) -> Result<SectionHeader> {
     let mut input = Reader::new(bytes, "ELF section header");
-    let name = input.u32()?;
+    let name_offset = input.u32()?;
     let kind = input.u32()?;
     input.u64()?; // Flags.
     let addr = input.u64()?;
     let offset = input.u64()?;
     let size = input.u64()?;
-    let link = input.u32()?;
+    let linked_section = input.u32()?;
     input.bytes(12)?; // Info and alignment.
     let entry_size = input.u64()?;
     Ok(SectionHeader {
-        name,
+        name_offset,
         section: Section {
             name: String::new(),
             addr,
@@ -215,7 +252,7 @@ fn section_header(bytes: &[u8]) -> Result<SectionHeader> {
             size,
             kind,
         },
-        link,
+        linked_section,
         entry_size,
     })
 }

@@ -24,12 +24,24 @@ use crate::error::{Error, Result};
 use crate::model::{Addr, ClassType, Program, Type, TypeId};
 use crate::process::Memory;
 
+// Offsets from the native LO runtime ABI, §2.1–2.2.
+const DESCRIPTOR_NAME_LENGTH_OFFSET: u64 = 8;
+const STRING_LENGTH_OFFSET: u64 = 16;
+const STRING_BYTES_OFFSET: u64 = 20;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenderMode {
     /// `print`, `info locals`, watch old/new values.
     Full,
     /// Backtrace ARGS.
     Arg,
+}
+
+#[derive(Clone, Copy)]
+enum ValueContext {
+    Inspection,
+    Argument,
+    ObjectField,
 }
 
 /// Render the value of type `ty` stored at `addr` (a variable's home slot,
@@ -41,7 +53,11 @@ pub fn render_at(
     addr: Addr,
     mode: RenderMode,
 ) -> Result<String> {
-    render(mem, program, ty, addr, mode, true)
+    let context = match mode {
+        RenderMode::Full => ValueContext::Inspection,
+        RenderMode::Arg => ValueContext::Argument,
+    };
+    render_value(mem, program, ty, addr, context)
 }
 
 pub fn render_register(value: u64) -> String {
@@ -56,17 +72,16 @@ pub fn dynamic_class_name(mem: &mut dyn Memory, obj: Addr) -> Result<String> {
         return Err(Error::Eval("object has a null class descriptor".into()));
     }
     let name = mem.read_u64(descriptor)?;
-    let length = mem.read_u32(at(descriptor, 8)?)?;
+    let length = mem.read_u32(at(descriptor, DESCRIPTOR_NAME_LENGTH_OFFSET)?)?;
     read_text(mem, name, length)
 }
 
-fn render(
+fn render_value(
     mem: &mut dyn Memory,
     program: &Program,
     ty: TypeId,
     addr: Addr,
-    mode: RenderMode,
-    expand_object: bool,
+    context: ValueContext,
 ) -> Result<String> {
     let ty = program
         .types
@@ -80,15 +95,19 @@ fn render(
             if obj == 0 {
                 return Ok("null".into());
             }
-            if mode == RenderMode::Arg {
+            if matches!(context, ValueContext::Argument) {
                 return Ok("<heap>".into());
             }
             if class(program, *pointee)?.name == "String" {
-                let length = mem.read_u32(at(obj, 16)?)?;
-                return Ok(quote(&read_text(mem, at(obj, 20)?, length)?));
+                let length = mem.read_u32(at(obj, STRING_LENGTH_OFFSET)?)?;
+                return Ok(quote(&read_text(
+                    mem,
+                    at(obj, STRING_BYTES_OFFSET)?,
+                    length,
+                )?));
             }
             let name = dynamic_class_name(mem, obj)?;
-            if expand_object {
+            if matches!(context, ValueContext::Inspection) {
                 render_object(mem, program, obj, &name)
             } else {
                 Ok(format!("{name}@<heap>"))
@@ -123,13 +142,12 @@ fn render_object(mem: &mut dyn Memory, program: &Program, obj: Addr, name: &str)
 
     let mut fields = Vec::new();
     for member in hierarchy.into_iter().rev().flat_map(|class| &class.members) {
-        let value = render(
+        let value = render_value(
             mem,
             program,
             member.type_id,
             at(obj, member.offset)?,
-            RenderMode::Full,
-            false,
+            ValueContext::ObjectField,
         )?;
         fields.push(format!("{} = {value}", member.name));
     }

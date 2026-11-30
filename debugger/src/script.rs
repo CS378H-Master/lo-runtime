@@ -145,25 +145,7 @@ pub fn parse_command(line: &str) -> Result<Command> {
         ("print", rest) => Command::Print(source_expr(rest)?),
         ("x/1dw", rest) => Command::Examine(source_expr(rest)?),
         ("watch", rest) => Command::Watch(source_expr(rest)?),
-        ("set", rest) => {
-            let ("var", assignment) = split_word(rest) else {
-                return Err(script_error("expected set var <lvalue> = <value>"));
-            };
-            let (lvalue, value) = assignment
-                .split_once('=')
-                .ok_or_else(|| script_error("expected '=' in set var"))?;
-            let lvalue = source_expr(lvalue)?;
-            if !matches!(
-                lvalue.expr,
-                Expr::Name(_) | Expr::Field { .. } | Expr::Register(_) | Expr::Deref(_)
-            ) {
-                return Err(script_error("set var requires a writable location"));
-            }
-            Command::SetVar {
-                lvalue,
-                value: source_expr(value)?,
-            }
-        }
+        ("set", rest) => parse_set_var(rest)?,
         _ => {
             return Err(script_error(format!(
                 "unknown command or unexpected arguments: {line}"
@@ -171,6 +153,26 @@ pub fn parse_command(line: &str) -> Result<Command> {
         }
     };
     Ok(command)
+}
+
+fn parse_set_var(text: &str) -> Result<Command> {
+    let ("var", assignment) = split_word(text) else {
+        return Err(script_error("expected set var <lvalue> = <value>"));
+    };
+    let (lvalue, value) = assignment
+        .split_once('=')
+        .ok_or_else(|| script_error("expected '=' in set var"))?;
+    let lvalue = source_expr(lvalue)?;
+    if !matches!(
+        lvalue.expr,
+        Expr::Name(_) | Expr::Field { .. } | Expr::Register(_) | Expr::Deref(_)
+    ) {
+        return Err(script_error("set var requires a writable location"));
+    }
+    Ok(Command::SetVar {
+        lvalue,
+        value: source_expr(value)?,
+    })
 }
 
 fn split_word(text: &str) -> (&str, &str) {
@@ -275,7 +277,21 @@ impl<'a> ExprParser<'a> {
             });
         }
 
-        let mut base = if self.consume('(') {
+        let mut base = self.primary(depth)?;
+        while self.consume('.') {
+            let field = self
+                .identifier()
+                .ok_or_else(|| script_error("expected a field name after '.'"))?;
+            base = Expr::Field {
+                base: Box::new(base),
+                field: field.into(),
+            };
+        }
+        Ok(base)
+    }
+
+    fn primary(&mut self, depth: usize) -> Result<Expr> {
+        Ok(if self.consume('(') {
             let expr = self.sum(depth + 1)?;
             self.expect(')')?;
             expr
@@ -293,18 +309,7 @@ impl<'a> ExprParser<'a> {
             }
         } else {
             Expr::Int(self.integer()?)
-        };
-
-        while self.consume('.') {
-            let field = self
-                .identifier()
-                .ok_or_else(|| script_error("expected a field name after '.'"))?;
-            base = Expr::Field {
-                base: Box::new(base),
-                field: field.into(),
-            };
-        }
-        Ok(base)
+        })
     }
 
     fn try_cast(&mut self) -> Result<Option<CType>> {

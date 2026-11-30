@@ -8,29 +8,29 @@ use super::reader::{str_at, Reader};
 use crate::error::{Error, Result};
 use crate::model::{ClassType, Location, Member, Program, Subprogram, Type, TypeId, Variable};
 
-const CLASS: u64 = 0x02;
-const PARAMETER: u64 = 0x05;
-const MEMBER: u64 = 0x0d;
-const POINTER: u64 = 0x0f;
-const UNIT: u64 = 0x11;
-const INHERITANCE: u64 = 0x1c;
-const BASE: u64 = 0x24;
-const SUBPROGRAM: u64 = 0x2e;
-const VARIABLE: u64 = 0x34;
+const TAG_CLASS: u64 = 0x02;
+const TAG_PARAMETER: u64 = 0x05;
+const TAG_MEMBER: u64 = 0x0d;
+const TAG_POINTER: u64 = 0x0f;
+const TAG_UNIT: u64 = 0x11;
+const TAG_INHERITANCE: u64 = 0x1c;
+const TAG_BASE: u64 = 0x24;
+const TAG_SUBPROGRAM: u64 = 0x2e;
+const TAG_VARIABLE: u64 = 0x34;
 
-const LOCATION: u64 = 0x02;
-const NAME: u64 = 0x03;
-const BYTE_SIZE: u64 = 0x0b;
-const STMT_LIST: u64 = 0x10;
-const LOW_PC: u64 = 0x11;
-const HIGH_PC: u64 = 0x12;
-const ARTIFICIAL: u64 = 0x34;
-const MEMBER_LOCATION: u64 = 0x38;
-const DECL_LINE: u64 = 0x3b;
-const ENCODING: u64 = 0x3e;
-const EXTERNAL: u64 = 0x3f;
-const FRAME_BASE: u64 = 0x40;
-const TYPE: u64 = 0x49;
+const AT_LOCATION: u64 = 0x02;
+const AT_NAME: u64 = 0x03;
+const AT_BYTE_SIZE: u64 = 0x0b;
+const AT_STMT_LIST: u64 = 0x10;
+const AT_LOW_PC: u64 = 0x11;
+const AT_HIGH_PC: u64 = 0x12;
+const AT_ARTIFICIAL: u64 = 0x34;
+const AT_MEMBER_LOCATION: u64 = 0x38;
+const AT_DECL_LINE: u64 = 0x3b;
+const AT_ENCODING: u64 = 0x3e;
+const AT_EXTERNAL: u64 = 0x3f;
+const AT_FRAME_BASE: u64 = 0x40;
+const AT_TYPE: u64 = 0x49;
 
 pub struct StringSections<'a> {
     pub debug_str: Option<&'a [u8]>,
@@ -143,7 +143,7 @@ impl<'a> Die<'a> {
         }))
     }
 
-    fn bad(&self, attr: u64) -> Error {
+    fn invalid_attribute(&self, attr: u64) -> Error {
         Error::parse(
             ".debug_info",
             format!(
@@ -156,22 +156,24 @@ impl<'a> Die<'a> {
     fn text(&self, attr: u64) -> Result<&'a str> {
         match self.attributes.get(&attr) {
             Some(Attribute::Text(value)) => Ok(value),
-            _ => Err(self.bad(attr)),
+            _ => Err(self.invalid_attribute(attr)),
         }
     }
 
     fn number(&self, attr: u64) -> Result<u64> {
         match self.attributes.get(&attr) {
             Some(Attribute::Number(value)) => Ok(*value),
-            Some(Attribute::Signed(value)) => u64::try_from(*value).map_err(|_| self.bad(attr)),
-            _ => Err(self.bad(attr)),
+            Some(Attribute::Signed(value)) => {
+                u64::try_from(*value).map_err(|_| self.invalid_attribute(attr))
+            }
+            _ => Err(self.invalid_attribute(attr)),
         }
     }
 
     fn address(&self, attr: u64) -> Result<u64> {
         match self.attributes.get(&attr) {
             Some(Attribute::Address(value)) => Ok(*value),
-            _ => Err(self.bad(attr)),
+            _ => Err(self.invalid_attribute(attr)),
         }
     }
 
@@ -179,37 +181,38 @@ impl<'a> Die<'a> {
         match self.attributes.get(&attr) {
             Some(Attribute::Flag(value)) => Ok(*value),
             None => Ok(false),
-            _ => Err(self.bad(attr)),
+            _ => Err(self.invalid_attribute(attr)),
         }
     }
 
     fn block(&self, attr: u64) -> Result<&'a [u8]> {
         match self.attributes.get(&attr) {
             Some(Attribute::Block(value)) => Ok(value),
-            _ => Err(self.bad(attr)),
+            _ => Err(self.invalid_attribute(attr)),
         }
     }
 
     fn type_id(&self, types: &HashMap<u64, TypeId>) -> Result<TypeId> {
-        match self.attributes.get(&TYPE) {
-            Some(Attribute::Reference(target)) => {
-                types.get(target).copied().ok_or_else(|| self.bad(TYPE))
-            }
-            _ => Err(self.bad(TYPE)),
+        match self.attributes.get(&AT_TYPE) {
+            Some(Attribute::Reference(target)) => types
+                .get(target)
+                .copied()
+                .ok_or_else(|| self.invalid_attribute(AT_TYPE)),
+            _ => Err(self.invalid_attribute(AT_TYPE)),
         }
     }
 
-    fn line(&self) -> Result<u32> {
-        if !self.attributes.contains_key(&DECL_LINE) {
+    fn declaration_line(&self) -> Result<u32> {
+        if !self.attributes.contains_key(&AT_DECL_LINE) {
             return Ok(0);
         }
-        u32::try_from(self.number(DECL_LINE)?).map_err(|_| self.bad(DECL_LINE))
+        u32::try_from(self.number(AT_DECL_LINE)?).map_err(|_| self.invalid_attribute(AT_DECL_LINE))
     }
 
     fn statement_list(&self) -> Result<usize> {
-        match self.attributes.get(&STMT_LIST) {
+        match self.attributes.get(&AT_STMT_LIST) {
             Some(Attribute::Offset(value)) => Ok(*value as usize),
-            _ => Err(self.bad(STMT_LIST)),
+            _ => Err(self.invalid_attribute(AT_STMT_LIST)),
         }
     }
 
@@ -224,7 +227,7 @@ impl<'a> Die<'a> {
 pub fn parse(data: &[u8], abbrevs: &AbbrevTable, strings: &StringSections<'_>) -> Result<Program> {
     let mut input = Reader::new(data, ".debug_info");
     let mut unit = read_unit(&mut input)?;
-    let _ = read_header(&mut unit)?;
+    read_header(&mut unit)?;
     let root = read_root(&mut unit, abbrevs, strings)?;
     if !input.is_empty() {
         return Err(Error::Unsupported(
@@ -242,7 +245,7 @@ pub(super) fn parse_sections(
     strings: &StringSections<'_>,
 ) -> Result<(Program, usize)> {
     let mut input = Reader::new(info, ".debug_info");
-    let mut found = None;
+    let mut lo_unit = None;
     while !input.is_empty() {
         let mut unit = read_unit(&mut input)?;
         let version = unit.u16()?;
@@ -261,16 +264,16 @@ pub(super) fn parse_sections(
                 .ok_or_else(|| unit.error("abbreviation offset outside section"))?,
         )?;
         let root = read_root(&mut unit, &table, strings)?;
-        if !root.text(NAME)?.ends_with(".lo") {
+        if !root.text(AT_NAME)?.ends_with(".lo") {
             continue;
         }
-        if found.is_some() {
+        if lo_unit.is_some() {
             return Err(Error::Unsupported("multiple LO compilation units".into()));
         }
         let line_offset = root.statement_list()?;
-        found = Some((decode_unit(&mut unit, root, &table, strings)?, line_offset));
+        lo_unit = Some((decode_unit(&mut unit, root, &table, strings)?, line_offset));
     }
-    found.ok_or_else(|| Error::parse(".debug_info", "no DWARF 5 LO compilation unit"))
+    lo_unit.ok_or_else(|| Error::parse(".debug_info", "no DWARF 5 LO compilation unit"))
 }
 
 fn read_unit<'a>(input: &mut Reader<'a>) -> Result<Reader<'a>> {
@@ -299,7 +302,7 @@ fn read_root<'a>(
 ) -> Result<Die<'a>> {
     let root = Die::read(input, abbrevs, strings)?
         .ok_or_else(|| input.error("no compilation unit DIE"))?;
-    if root.tag != UNIT {
+    if root.tag != TAG_UNIT {
         return Err(root.unsupported());
     }
     Ok(root)
@@ -311,6 +314,63 @@ fn decode_unit<'a>(
     abbrevs: &AbbrevTable,
     strings: &StringSections<'a>,
 ) -> Result<Program> {
+    let dies = read_die_tree(input, root, abbrevs, strings)?;
+    let root = &dies[0];
+    let type_ids_by_offset: HashMap<_, _> = root
+        .children
+        .iter()
+        .map(|&index| &dies[index])
+        .filter(|die| matches!(die.tag, TAG_BASE | TAG_POINTER | TAG_CLASS))
+        .enumerate()
+        .map(|(id, die)| (die.offset, id))
+        .collect();
+    let mut program = Program {
+        file_name: root.text(AT_NAME)?.into(),
+        ..Program::default()
+    };
+    for &index in &root.children {
+        let die = &dies[index];
+        match die.tag {
+            TAG_BASE | TAG_POINTER | TAG_CLASS => {
+                program
+                    .types
+                    .push(decode_type(die, &dies, &type_ids_by_offset)?)
+            }
+            TAG_SUBPROGRAM => {
+                program
+                    .subprograms
+                    .push(decode_function(die, &dies, &type_ids_by_offset)?)
+            }
+            TAG_VARIABLE => program
+                .globals
+                .push(decode_variable(die, &type_ids_by_offset, true)?),
+            _ => return Err(die.unsupported()),
+        }
+    }
+    for ty in &program.types {
+        let target = match ty {
+            Type::Pointer { pointee } => Some(*pointee),
+            Type::Class(class) => class.parent,
+            _ => None,
+        };
+        if target.is_some_and(|id| !matches!(program.types.get(id), Some(Type::Class(_)))) {
+            return Err(Error::parse(
+                ".debug_info",
+                "pointer or inheritance target is not a class",
+            ));
+        }
+    }
+    Ok(program)
+}
+
+// Null DIEs close child lists. Build the tree before following type references,
+// which may point forward to DIEs that have not been visited yet.
+fn read_die_tree<'a>(
+    input: &mut Reader<'a>,
+    root: Die<'a>,
+    abbrevs: &AbbrevTable,
+    strings: &StringSections<'a>,
+) -> Result<Vec<Die<'a>>> {
     let mut parents = Vec::new();
     if root.has_children {
         parents.push(0);
@@ -332,63 +392,26 @@ fn decode_unit<'a>(
         return Err(input.error("unexpected bytes after the DIE tree"));
     }
 
-    let root = &dies[0];
-    let types: HashMap<_, _> = root
-        .children
-        .iter()
-        .map(|&index| &dies[index])
-        .filter(|die| matches!(die.tag, BASE | POINTER | CLASS))
-        .enumerate()
-        .map(|(id, die)| (die.offset, id))
-        .collect();
-    let mut program = Program {
-        file_name: root.text(NAME)?.into(),
-        ..Program::default()
-    };
-    for &index in &root.children {
-        let die = &dies[index];
-        match die.tag {
-            BASE | POINTER | CLASS => program.types.push(decode_type(die, &dies, &types)?),
-            SUBPROGRAM => program
-                .subprograms
-                .push(decode_function(die, &dies, &types)?),
-            VARIABLE => program.globals.push(decode_variable(die, &types, true)?),
-            _ => return Err(die.unsupported()),
-        }
-    }
-    for ty in &program.types {
-        let target = match ty {
-            Type::Pointer { pointee } => Some(*pointee),
-            Type::Class(class) => class.parent,
-            _ => None,
-        };
-        if target.is_some_and(|id| !matches!(program.types.get(id), Some(Type::Class(_)))) {
-            return Err(Error::parse(
-                ".debug_info",
-                "pointer or inheritance target is not a class",
-            ));
-        }
-    }
-    Ok(program)
+    Ok(dies)
 }
 
 fn decode_type(die: &Die<'_>, dies: &[Die<'_>], types: &HashMap<u64, TypeId>) -> Result<Type> {
-    if die.tag != CLASS && !die.children.is_empty() {
+    if die.tag != TAG_CLASS && !die.children.is_empty() {
         return Err(die.unsupported());
     }
-    let byte_size = die.number(BYTE_SIZE)?;
+    let byte_size = die.number(AT_BYTE_SIZE)?;
     match die.tag {
-        BASE => match (die.text(NAME)?, byte_size, die.number(ENCODING)?) {
+        TAG_BASE => match (die.text(AT_NAME)?, byte_size, die.number(AT_ENCODING)?) {
             ("int", 4, 5) => Ok(Type::Int),
             ("bool", 1, 2) => Ok(Type::Bool),
             (name, _, _) => Err(Error::Unsupported(format!("invalid LO base type {name}"))),
         },
-        POINTER if byte_size == 8 => Ok(Type::Pointer {
+        TAG_POINTER if byte_size == 8 => Ok(Type::Pointer {
             pointee: die.type_id(types)?,
         }),
-        CLASS => {
+        TAG_CLASS => {
             let mut class = ClassType {
-                name: die.text(NAME)?.into(),
+                name: die.text(AT_NAME)?.into(),
                 byte_size,
                 parent: None,
                 members: vec![],
@@ -399,13 +422,13 @@ fn decode_type(die: &Die<'_>, dies: &[Die<'_>], types: &HashMap<u64, TypeId>) ->
                     return Err(child.unsupported());
                 }
                 match child.tag {
-                    MEMBER => class.members.push(Member {
-                        name: child.text(NAME)?.into(),
+                    TAG_MEMBER => class.members.push(Member {
+                        name: child.text(AT_NAME)?.into(),
                         type_id: child.type_id(types)?,
-                        offset: child.number(MEMBER_LOCATION)?,
+                        offset: child.number(AT_MEMBER_LOCATION)?,
                     }),
-                    INHERITANCE
-                        if class.parent.is_none() && child.number(MEMBER_LOCATION)? == 0 =>
+                    TAG_INHERITANCE
+                        if class.parent.is_none() && child.number(AT_MEMBER_LOCATION)? == 0 =>
                     {
                         class.parent = Some(child.type_id(types)?)
                     }
@@ -423,20 +446,20 @@ fn decode_function(
     dies: &[Die<'_>],
     types: &HashMap<u64, TypeId>,
 ) -> Result<Subprogram> {
-    check_frame_base(die.block(FRAME_BASE)?)?;
-    let low_pc = die.address(LOW_PC)?;
+    check_frame_base(die.block(AT_FRAME_BASE)?)?;
+    let low_pc = die.address(AT_LOW_PC)?;
     let high_pc = low_pc
-        .checked_add(die.number(HIGH_PC)?)
-        .ok_or_else(|| die.bad(HIGH_PC))?;
+        .checked_add(die.number(AT_HIGH_PC)?)
+        .ok_or_else(|| die.invalid_attribute(AT_HIGH_PC))?;
     let mut function = Subprogram {
-        name: die.text(NAME)?.into(),
+        name: die.text(AT_NAME)?.into(),
         low_pc,
         high_pc,
-        external: die.flag(EXTERNAL)?,
-        decl_line: die.line()?,
+        external: die.flag(AT_EXTERNAL)?,
+        decl_line: die.declaration_line()?,
         return_type: die
             .attributes
-            .contains_key(&TYPE)
+            .contains_key(&AT_TYPE)
             .then(|| die.type_id(types))
             .transpose()?,
         params: vec![],
@@ -445,8 +468,8 @@ fn decode_function(
     for &index in &die.children {
         let child = &dies[index];
         match child.tag {
-            PARAMETER => function.params.push(decode_variable(child, types, false)?),
-            VARIABLE => function.locals.push(decode_variable(child, types, false)?),
+            TAG_PARAMETER => function.params.push(decode_variable(child, types, false)?),
+            TAG_VARIABLE => function.locals.push(decode_variable(child, types, false)?),
             _ => return Err(child.unsupported()),
         }
     }
@@ -457,15 +480,15 @@ fn decode_variable(die: &Die<'_>, types: &HashMap<u64, TypeId>, global: bool) ->
     if !die.children.is_empty() {
         return Err(die.unsupported());
     }
-    let location = decode_location(die.block(LOCATION)?)?;
+    let location = decode_location(die.block(AT_LOCATION)?)?;
     if global != matches!(location, Location::Static(_)) {
-        return Err(die.bad(LOCATION));
+        return Err(die.invalid_attribute(AT_LOCATION));
     }
     Ok(Variable {
-        name: die.text(NAME)?.into(),
+        name: die.text(AT_NAME)?.into(),
         type_id: die.type_id(types)?,
-        decl_line: die.line()?,
-        artificial: die.flag(ARTIFICIAL)?,
+        decl_line: die.declaration_line()?,
+        artificial: die.flag(AT_ARTIFICIAL)?,
         location,
     })
 }
@@ -487,7 +510,7 @@ mod tests {
         ] {
             let mut input = Reader::new(bytes, "test");
             let spec = AttrSpec {
-                name: NAME,
+                name: AT_NAME,
                 form,
                 implicit_const: None,
             };
