@@ -6,11 +6,9 @@
 //! slot is set to null, so an object the function no longer needs is not kept
 //! alive (`runtime-abi.md` §3.3). Each `Ref` gets one slot for the whole function.
 //!
-//! Under `-g`, every named `Ref` (`this`, reference formals and locals) counts as
-//! needed after every call, even if the program never reads it again: it is
-//! saved before each call and reloaded into its home slot after, and its root
-//! slot is never nulled. A debugger can print it at any later line, so the
-//! collector must keep its object alive and its home slot up to date.
+//! Under `-g`, named references live directly in permanent root slots. They
+//! stay visible to both the collector and DWARF while their caller is suspended;
+//! only temporary references need save/reload instructions around calls.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -29,6 +27,15 @@ fn insert_function_roots(function: &mut FunctionIr, debug: DebugMode) {
     let live_refs_at_call = refs_live_across_calls(function, debug);
     let slots = assign_root_slots(&live_refs_at_call);
     let all_slots = 0..slots.len() as u32;
+    function.debug_root_homes = slots
+        .iter()
+        .filter(|(register, _)| {
+            debug == DebugMode::On && function.register_names[register.0].is_some()
+        })
+        .map(|(&register, &slot)| (register, slot))
+        .collect();
+    let home_slots: std::collections::HashSet<_> =
+        function.debug_root_homes.values().copied().collect();
 
     for (block_index, block) in function.blocks.iter_mut().enumerate() {
         let mut instructions = Vec::with_capacity(block.instructions.len());
@@ -40,6 +47,11 @@ fn insert_function_roots(function: &mut FunctionIr, debug: DebugMode) {
                 instructions.push(instruction);
                 continue;
             };
+            let saved: Vec<_> = saved
+                .iter()
+                .copied()
+                .filter(|register| !function.debug_root_homes.contains_key(register))
+                .collect();
             let line = instruction.line;
             let at_line = |kind| Instruction { kind, line };
             let saved_slots: Vec<u32> = saved.iter().map(|register| slots[register]).collect();
@@ -49,7 +61,10 @@ fn insert_function_roots(function: &mut FunctionIr, debug: DebugMode) {
                     value: Operand::Value(register),
                 }));
             }
-            for slot in all_slots.clone().filter(|slot| !saved_slots.contains(slot)) {
+            for slot in all_slots
+                .clone()
+                .filter(|slot| !home_slots.contains(slot) && !saved_slots.contains(slot))
+            {
                 instructions.push(at_line(InstructionKind::RootStore {
                     slot,
                     value: Operand::Null,

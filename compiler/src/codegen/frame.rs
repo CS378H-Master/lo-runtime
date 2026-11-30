@@ -168,13 +168,22 @@ impl Frame {
     /// DW_OP_fbreg is relative to the CFA, not rbp. Reuse the actual home
     /// address so saved registers and shadow roots cannot skew debug locations.
     pub fn debug_home_offset(&self, location: PhysicalLocation) -> Result<i32, String> {
-        let PhysicalLocation::Spill(slot) = location else {
-            return Err("debug: named variable has no stack home".into());
+        let memory = match location {
+            PhysicalLocation::Spill(slot) if slot.0 < self.spill_slots => self.spill(slot),
+            PhysicalLocation::Root(slot)
+                if self
+                    .shadow
+                    .as_ref()
+                    .is_some_and(|shadow| slot < shadow.roots) =>
+            {
+                self.root(slot)
+            }
+            PhysicalLocation::Register(_) => {
+                return Err("debug: named variable has no stack home".into())
+            }
+            _ => return Err("debug: stack home is outside the frame".into()),
         };
-        if slot.0 >= self.spill_slots {
-            return Err("debug: stack home is outside the frame".into());
-        }
-        let Mem::Base { disp, .. } = self.spill(slot) else {
+        let Mem::Base { disp, .. } = memory else {
             unreachable!()
         };
         Ok(disp - CFA_FROM_RBP)
@@ -192,14 +201,16 @@ impl Frame {
         match location {
             PhysicalLocation::Register(id) => Operand::Reg(x86_reg(id), width),
             PhysicalLocation::Spill(slot) => Operand::Mem(self.spill(slot), width),
+            PhysicalLocation::Root(slot) => Operand::Mem(self.root(slot), width),
         }
     }
 
     /// `frame_setup` (`push rbp ; mov rbp, rsp`, with the `-g` call-frame
     /// notes), then `sub rsp, N`, then saves the callee-saved registers, then
-    /// moves parameters to their locations, then builds and registers the
-    /// shadow frame. Parameters move first because `lo_push_frame`
-    /// is a call and may overwrite the argument registers. The allocator matches
+    /// initializes the shadow frame and moves parameters to their locations.
+    /// Under -g, roots are zeroed before parameter moves because they may be
+    /// parameter homes. Parameters are in place before `lo_push_frame`, which
+    /// may overwrite the argument registers. The allocator matches
     /// this by treating every parameter of a function with calls as surviving a
     /// call. Root slots start null so a collection never reads a stale pointer;
     /// `parent` is filled in by `lo_push_frame`.
@@ -218,7 +229,9 @@ impl Frame {
                 Operand::r64(*saved),
             ));
         }
-        self.move_params(params, &mut out)?;
+        if debug == DebugMode::Off {
+            self.move_params(params, &mut out)?;
+        }
         if let Some(shadow) = &self.shadow {
             let at = |offset: u32| Operand::Mem(Self::at(shadow.base + offset as i32), Width::W64);
             out.push(Inst::Mov(at(shadow.layout.parent), Operand::imm(0)));
@@ -229,6 +242,13 @@ impl Frame {
             for slot in 0..shadow.roots {
                 out.push(Inst::Mov(at(shadow.layout.root(slot)), Operand::imm(0)));
             }
+        }
+        // Debug reference parameters may live in roots: zero the roots before
+        // copying parameters, then register the initialized shadow frame.
+        if debug == DebugMode::On {
+            self.move_params(params, &mut out)?;
+        }
+        if let Some(shadow) = &self.shadow {
             out.push(Inst::Lea(Reg::Rdi, Self::at(shadow.base)));
             out.push(Inst::Call("lo_push_frame".into()));
         }

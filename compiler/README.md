@@ -90,11 +90,11 @@ The line table and CFI accompany `.debug_info`/`.debug_abbrev`. Only the C `main
 wrapper is an external function in debug mode; LO methods keep their source names
 in DWARF and mangled names in `.symtab`. `lo_entry` has no source-level DIE.
 
-Known limitation: named references have separate stack homes and GC root slots.
-DWARF describes the home; a moving collection updates the root, and the home is
-reloaded when the call returns. A suspended caller's home can therefore be stale
-until then. Making the root slot the debug home is deferred; location lists are
-outside the required DWARF subset.
+Under `-g`, named references in functions with calls use their GC root slots as
+permanent homes. DWARF describes those same slots, so a suspended caller's
+references remain current after moving GC. Other named values, including
+references in leaf functions, retain fixed spill homes. Temporary references
+still use the normal save/reload protocol around calls.
 
 `--native -g` also needs binutils `objcopy`: it strips debug sections from a scratch
 copy of the runtime archive, keeping Rust/std debug units out of the single LO CU.

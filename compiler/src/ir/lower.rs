@@ -208,6 +208,7 @@ impl<'ctx, 'ast> Builder<'ctx, 'ast> {
                 register_types: vec![],
                 register_names: vec![],
                 root_slots: 0,
+                debug_root_homes: Default::default(),
                 blocks: vec![],
                 entry: BlockId(0),
                 decl_line: line,

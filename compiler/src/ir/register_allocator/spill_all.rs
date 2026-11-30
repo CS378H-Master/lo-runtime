@@ -11,15 +11,29 @@ use crate::ir::{CheckedIr, FunctionIr, VirtualRegId};
 
 use super::{FunctionAllocation, PhysicalLocation, ProgramAllocation, SpillSlotId};
 
-/// Virtual register `n` gets spill slot `n`. No registers are used, so no
-/// callee-saved register needs preserving.
+/// Every value gets a spill slot, except references with permanent debug root
+/// homes. Without root homes, register `n` gets spill slot `n` as before.
+/// No physical registers are used, so none need preserving.
 pub fn spill_everything(function: &FunctionIr) -> FunctionAllocation {
     let count = function.register_types.len();
+    let mut spill_slot_count = 0;
+    let register_locations = (0..count)
+        .map(|n| {
+            let register = VirtualRegId(n);
+            let location = match function.debug_root_homes.get(&register) {
+                Some(&slot) => PhysicalLocation::Root(slot),
+                None => {
+                    let slot = SpillSlotId(spill_slot_count);
+                    spill_slot_count += 1;
+                    PhysicalLocation::Spill(slot)
+                }
+            };
+            (register, location)
+        })
+        .collect();
     FunctionAllocation {
-        register_locations: (0..count)
-            .map(|n| (VirtualRegId(n), PhysicalLocation::Spill(SpillSlotId(n))))
-            .collect(),
-        spill_slot_count: count,
+        register_locations,
+        spill_slot_count,
         used_callee_saved_registers: vec![],
     }
 }

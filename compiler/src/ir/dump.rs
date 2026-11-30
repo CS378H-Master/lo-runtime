@@ -189,6 +189,16 @@ impl<'a> FunctionDump<'a> {
             self.function.root_slots,
         )
         .unwrap();
+        let mut homes: Vec<_> = self.function.debug_root_homes.iter().collect();
+        homes.sort_by_key(|(register, _)| register.0);
+        for (&register, &slot) in homes {
+            writeln!(
+                output,
+                "  ; {} lives in root{slot}",
+                self.typed_register_text(register)
+            )
+            .unwrap();
+        }
     }
 
     fn write_block(&self, output: &mut String, id: BlockId, block: &BasicBlock) {

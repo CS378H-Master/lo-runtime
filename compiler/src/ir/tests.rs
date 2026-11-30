@@ -28,6 +28,7 @@ fn example() -> ProgramIr {
             register_types: vec![],
             register_names: vec![],
             root_slots: 0,
+            debug_root_homes: Default::default(),
             entry: BlockId(0),
             decl_line: 1,
             end_line: 1,
@@ -1285,66 +1286,93 @@ class Calc () {
 ";
 
 #[test]
-fn debug_build_saves_and_reloads_every_named_ref_around_every_call() {
-    // Around `c.run(7)`, the last call that sees `c`: whether `c` is saved into
-    // a root slot just before it, whether it is reloaded just after it, and
-    // whether any root slot holding `c` is ever set to null.
-    let around_last_call = |debug| {
-        let ir = checked_ir(NAMED_REFS_SOURCE, debug);
-        let main = function(ir.program(), "lo_method_4_Main_4_main");
-        let c = main
-            .register_names
+fn debug_build_uses_permanent_root_homes_without_call_site_copies() {
+    use register_allocator::{allocate_registers, spill_all, PhysicalLocation, TargetConstraints};
+    let ir = checked_ir(NAMED_REFS_SOURCE, DebugMode::On);
+    let main = function(ir.program(), "lo_method_4_Main_4_main");
+    let c = VirtualRegId(
+        main.register_names
             .iter()
-            .position(|name| name.as_deref() == Some("c"))
-            .map(VirtualRegId)
-            .expect("c");
-        let block = main
-            .blocks
-            .iter()
-            .find(|block| {
-                block.instructions.iter().any(|i| {
-                    matches!(
-                        i.kind,
-                        InstructionKind::Call {
-                            target: CallTarget::Indirect(_),
-                            ..
-                        }
-                    )
-                })
-            })
-            .expect("the block calling c.run");
-        let call = block
-            .instructions
-            .iter()
-            .position(|i| matches!(i.kind, InstructionKind::Call { .. }))
-            .expect("c.run");
-        let saved_before = block.instructions[..call].iter().any(|i| {
-            matches!(i.kind, InstructionKind::RootStore { value: Operand::Value(v), .. } if v == c)
-        });
-        let reloaded_after = block.instructions[call + 1..]
-            .iter()
-            .any(|i| matches!(i.kind, InstructionKind::RootLoad { dst, .. } if dst == c));
-        let instructions = || main.blocks.iter().flat_map(|b| &b.instructions);
-        let slots_of_c: Vec<u32> = instructions()
-            .filter_map(|i| match i.kind {
-                InstructionKind::RootStore {
-                    slot,
-                    value: Operand::Value(v),
-                } if v == c => Some(slot),
-                _ => None,
-            })
-            .collect();
-        let c_slot_nulled = instructions().any(|i| {
-            matches!(i.kind, InstructionKind::RootStore { slot, value: Operand::Null }
-                if slots_of_c.contains(&slot))
-        });
-        (saved_before, reloaded_after, c_slot_nulled)
-    };
+            .position(|n| n.as_deref() == Some("c"))
+            .unwrap(),
+    );
+    let slot = main.debug_root_homes[&c];
+    for allocation in [
+        allocate_registers(&ir, &TargetConstraints::system_v(), DebugMode::On),
+        spill_all::spill_everything_program(&ir),
+    ] {
+        assert_eq!(
+            allocation.function_allocations[&main.symbol].register_locations[&c],
+            PhysicalLocation::Root(slot)
+        );
+    }
+    for instruction in main.blocks.iter().flat_map(|b| &b.instructions) {
+        match instruction.kind {
+            InstructionKind::RootStore { slot, .. } | InstructionKind::RootLoad { slot, .. } => {
+                assert!(!main.debug_root_homes.values().any(|home| *home == slot));
+            }
+            _ => {}
+        }
+    }
+    let leaf = function(ir.program(), "lo_method_4_Calc_3_run");
+    assert!(leaf.debug_root_homes.is_empty());
+    assert_eq!(leaf.root_slots, 0);
+    let normal = checked_ir(NAMED_REFS_SOURCE, DebugMode::Off);
+    assert!(normal
+        .program()
+        .functions
+        .iter()
+        .all(|f| f.debug_root_homes.is_empty()));
+}
 
-    // The default build stops tracking `c` once the program is done with it.
-    assert_eq!(around_last_call(DebugMode::Off), (false, false, false));
-    // -g keeps `c` in its root slot across every call and never clears it.
-    assert_eq!(around_last_call(DebugMode::On), (true, true, false));
+#[test]
+fn verifier_rejects_invalid_debug_root_homes() {
+    let make = || checked_ir(NAMED_REFS_SOURCE, DebugMode::On).into_program();
+    let mut program = make();
+    let main = program
+        .functions
+        .iter_mut()
+        .find(|f| f.debug_root_homes.len() >= 2)
+        .unwrap();
+    let mut registers: Vec<_> = main.debug_root_homes.keys().copied().collect();
+    registers.sort_by_key(|r| r.0);
+    let slot = main.debug_root_homes[&registers[0]];
+    main.debug_root_homes.insert(registers[1], slot);
+    assert!(program.verify().err().unwrap().contains("distinct slots"));
+
+    let mut program = make();
+    let main = program
+        .functions
+        .iter_mut()
+        .find(|f| !f.debug_root_homes.is_empty())
+        .unwrap();
+    let register = *main.debug_root_homes.keys().next().unwrap();
+    main.debug_root_homes.insert(register, main.root_slots);
+    assert!(program
+        .verify()
+        .err()
+        .unwrap()
+        .contains("invalid root slot"));
+
+    let mut program = make();
+    let main = program
+        .functions
+        .iter_mut()
+        .find(|f| !f.debug_root_homes.is_empty())
+        .unwrap();
+    let slot = *main.debug_root_homes.values().next().unwrap();
+    main.blocks[0].instructions.push(Instruction {
+        kind: InstructionKind::RootStore {
+            slot,
+            value: Operand::Null,
+        },
+        line: 0,
+    });
+    assert!(program
+        .verify()
+        .err()
+        .unwrap()
+        .contains("explicit root traffic"));
 }
 
 #[test]
