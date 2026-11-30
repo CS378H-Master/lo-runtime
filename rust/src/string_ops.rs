@@ -12,13 +12,15 @@ unsafe fn bytes<'a>(object: *const Object) -> &'a [u8] {
 fn buffer(length: usize) -> Vec<u8> {
     crate::heap_layout::string_size(length).unwrap_or_else(|| crate::heap_layout::lo_alloc_oom());
     let mut contents = Vec::new();
-    contents.try_reserve_exact(length).unwrap_or_else(|_| crate::heap_layout::lo_alloc_oom());
+    contents
+        .try_reserve_exact(length)
+        .unwrap_or_else(|_| crate::heap_layout::lo_alloc_oom());
     contents
 }
 
 unsafe fn allocate_bytes(contents: &[u8]) -> *mut Object {
-    let length = u32::try_from(contents.len())
-        .unwrap_or_else(|_| crate::heap_layout::lo_alloc_oom());
+    let length =
+        u32::try_from(contents.len()).unwrap_or_else(|_| crate::heap_layout::lo_alloc_oom());
     let object = crate::alloc::bump_alloc_string(length);
     if !contents.is_empty() {
         core::ptr::copy_nonoverlapping(
@@ -72,7 +74,10 @@ pub unsafe extern "C" fn lo_string_concat(a: *mut Object, b: *mut Object) -> *mu
 #[no_mangle]
 pub unsafe extern "C" fn lo_string_repeat(s: *mut Object, n: i32) -> *mut Object {
     if n < 0 {
-        crate::abort::runtime_abort(&format!("lo_string_repeat: negative count {n}"), EXIT_NEGATIVE_REPEAT);
+        crate::abort::runtime_abort(
+            &format!("lo_string_repeat: negative count {n}"),
+            EXIT_NEGATIVE_REPEAT,
+        );
     }
     let input = bytes(s);
     let length = input
