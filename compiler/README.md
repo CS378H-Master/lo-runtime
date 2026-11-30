@@ -72,10 +72,53 @@ lo-compiler --run prog.lo                 # interpreter
 `lo-compiler --emit-wasm prog.lo` prints the LLVM WASM assembly. `LLVM_MC`,
 `WASM_LD`, and `LO_RUNTIME_ARCHIVE` override tool and archive paths for WASM mode.
 
+### Debug information (Project 4 compiler support)
+
+```sh
+lo-compiler --native FILE.lo OUTPUT --runtime LIB.a -g
+llvm-dwarfdump --verify OUTPUT
+```
+
+`-g` keeps named values in fixed stack homes and emits the LO reference chapter 9
+DWARF 5 subset. `ir/debug_info.rs` preserves source types and declarations keyed
+by symbols/registers; `codegen/dwarf.rs` emits the CU, types, functions, variables,
+and global locations. It uses `Frame` for CFA-relative home offsets and the shared
+class layout for field offsets. `String` has the reference's nominal 16-byte type;
+inherited fields are represented through a parent DIE.
+
+The line table and CFI accompany `.debug_info`/`.debug_abbrev`. Only the C `main`
+wrapper is an external function in debug mode; LO methods keep their source names
+in DWARF and mangled names in `.symtab`. `lo_entry` has no source-level DIE.
+
+Known limitation: named references have separate stack homes and GC root slots.
+DWARF describes the home; a moving collection updates the root, and the home is
+reloaded when the call returns. A suspended caller's home can therefore be stale
+until then. Making the root slot the debug home is deferred; location lists are
+outside the required DWARF subset.
+
+`--native -g` also needs binutils `objcopy`: it strips debug sections from a scratch
+copy of the runtime archive, keeping Rust/std debug units out of the single LO CU.
+The supplied archive and its symbols/CFI are preserved. If linking `--emit-asm -g`
+output yourself, use `as --gdwarf-5`, a runtime copy made with
+`objcopy --strip-debug LIB.a CLEAN.a`, and `gcc -Wl,--eh-frame-hdr -static`.
+The default build keeps its existing allocation and emission behavior.
+
+Compiler-side validation (Linux tools; no ptrace):
+
+```sh
+cargo build --manifest-path compiler/Cargo.toml
+python3 scripts/test-debug-info.py --runtime rust/target/release/liblo_runtime.a
+# Append valid .lo paths to verify a corpus with both allocators.
+```
+
+This checks assembled DWARF, linked single-CU output, GDB metadata reading, and
+fixture execution parity. Live debugger commands still need the course's genuine
+x86-64 host; Rosetta is sufficient only for these compiler/metadata checks.
+
 ## Testing
 
 ```sh
-cargo test --release --manifest-path compiler/Cargo.toml   # 183 unit tests
+cargo test --release --manifest-path compiler/Cargo.toml
 python3 scripts/test-conformance.py --suite ../lo-testing/ # WASM conformance
 ```
 

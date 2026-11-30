@@ -2,6 +2,9 @@
 
 pub mod data;
 pub mod driver;
+mod dwarf;
+#[cfg(test)]
+mod dwarf_tests;
 pub mod frame;
 pub mod moves;
 pub mod print;
@@ -28,8 +31,16 @@ pub fn emit_program(
     let mut items = vec![];
     if debug == DebugMode::On {
         items.extend(line_table_header(source));
+        items.push(Item::Label(".Ldebug_text_start".into()));
     }
     for emitted in emission_order(program, debug) {
+        let symbol = match &emitted {
+            Emitted::CMain => "main",
+            Emitted::Function(function) => &program.symbols[function.symbol.0].name,
+        };
+        if debug == DebugMode::On {
+            items.push(Item::Directive(format!(".type {symbol}, @function")));
+        }
         match emitted {
             Emitted::CMain => items.extend(main_wrapper(program, debug)?),
             Emitted::Function(function) => {
@@ -51,14 +62,32 @@ pub fn emit_program(
             }
         }
         items.extend(frame_end(debug));
+        if debug == DebugMode::On {
+            items.extend(function_end(symbol));
+        }
+    }
+    if debug == DebugMode::On {
+        items.push(Item::Label(".Ldebug_text_end".into()));
     }
     items.extend(data::emit_data(program)?);
+    if debug == DebugMode::On {
+        items.extend(dwarf::emit(program, allocation, source)?);
+    }
     // Without this note the linker assumes an executable stack.
     items.push(Item::Blank);
     items.push(Item::Directive(
         ".section .note.GNU-stack,\"\",@progbits".into(),
     ));
     Ok(print::file(&items))
+}
+
+/// Debug range labels follow all returns and their CFI, so each function
+/// has one contiguous low_pc/high_pc range.
+fn function_end(symbol: &str) -> Vec<Item> {
+    vec![
+        Item::Label(format!(".Ldebug_end_{symbol}")),
+        Item::Directive(format!(".size {symbol}, .Ldebug_end_{symbol} - {symbol}")),
+    ]
 }
 
 /// One function in the file, in `emission_order`.
@@ -104,19 +133,11 @@ fn emission_order(program: &ProgramIr, debug: DebugMode) -> Vec<Emitted<'_>> {
 /// entry 1, as gcc does and as the lecture's reference output shows
 /// (`.file 1 "cross_lo3.lo"`, `.loc 1 9 0`).
 fn line_table_header(source: &Path) -> Vec<Item> {
-    let absolute = std::path::absolute(source).unwrap_or_else(|_| source.to_path_buf());
-    let directory = absolute.parent().unwrap_or(Path::new("."));
-    let name = absolute.file_name().map(Path::new).unwrap_or(source);
-    let quoted = |path: &Path| {
-        let text = path
-            .to_string_lossy()
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"");
-        format!("\"{text}\"")
-    };
+    let (directory, name) = dwarf::source_path(source);
+    let quoted = dwarf::quote;
     vec![
-        Item::Directive(format!(".file 0 {} {}", quoted(directory), quoted(name))),
-        Item::Directive(format!(".file 1 {}", quoted(name))),
+        Item::Directive(format!(".file 0 {} {}", quoted(&directory), quoted(&name))),
+        Item::Directive(format!(".file 1 {}", quoted(&name))),
         Item::Directive(".section .debug_line,\"\",@progbits".into()),
         Item::Label(".Ldebug_line0".into()),
         Item::Directive(".text".into()),

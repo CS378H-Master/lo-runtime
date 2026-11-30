@@ -225,7 +225,9 @@ pub extern "C" fn lo_read_int() -> i32 {
         }
         match token.parse::<i32>() {
             Ok(n) => n,
-            Err(_) => crate::abort::runtime_abort("lo_read_int: malformed token", EXIT_MALFORMED_INT),
+            Err(_) => {
+                crate::abort::runtime_abort("lo_read_int: malformed token", EXIT_MALFORMED_INT)
+            }
         }
     }
     #[cfg(target_arch = "wasm32")]

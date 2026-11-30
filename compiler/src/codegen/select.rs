@@ -199,8 +199,12 @@ impl Selector<'_> {
 
     fn function_body(&mut self) -> Result<(), String> {
         self.out.push(Item::Blank);
-        self.out
-            .push(Item::Directive(format!(".globl {}", self.name)));
+        // DSR §9.4.2: debug LO subprograms are file-local; only the C main
+        // wrapper is external. All generated functions share this object file.
+        if self.debug == DebugMode::Off {
+            self.out
+                .push(Item::Directive(format!(".globl {}", self.name)));
+        }
         self.out.push(Item::Label(self.name.clone()));
         if self.debug == DebugMode::On {
             // Setup code is the declaration line, but `push rbp` is no place to

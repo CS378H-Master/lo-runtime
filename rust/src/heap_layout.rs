@@ -1,9 +1,9 @@
 //! Shared allocation and heap-walk sizes. No collector may invent its own stride.
 #[cfg(not(feature = "reference-cheney"))]
 use crate::descriptors::LO_STRING_CLASS;
-use crate::object::{string_data_offset, Object};
 #[cfg(not(feature = "reference-cheney"))]
 use crate::object::StringObject;
+use crate::object::{string_data_offset, Object};
 
 pub(crate) const OBJECT_ALIGN: usize = core::mem::align_of::<Object>();
 

@@ -64,6 +64,7 @@ mod tests {
     #[test]
     fn runtime_functions_are_declared_once_with_their_signature() {
         let mut program = ProgramIr {
+            debug_info: None,
             symbols: vec![],
             signatures: vec![],
             functions: vec![],

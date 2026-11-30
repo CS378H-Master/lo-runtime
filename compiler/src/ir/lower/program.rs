@@ -41,6 +41,11 @@ pub fn lower_program(
     }
     let startup = lower_startup(&mut ctx)?;
     ctx.ir.functions.push(startup);
+    if debug == DebugMode::On {
+        ctx.ir.debug_info = Some(debug_info::DebugInfo::new(
+            program, classes, &ctx.ir, target,
+        )?);
+    }
     ctx.ir.verify()
 }
 
@@ -48,6 +53,7 @@ impl<'a> Context<'a> {
     fn new(classes: &'a ClassTable, target: Target, debug: DebugMode) -> Self {
         Self {
             ir: ProgramIr {
+                debug_info: None,
                 symbols: vec![],
                 signatures: vec![],
                 functions: vec![],

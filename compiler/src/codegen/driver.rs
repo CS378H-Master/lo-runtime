@@ -103,6 +103,19 @@ pub fn assemble_and_link(
         assemble.arg("--gdwarf-5");
     }
     run(assemble.arg("-o").arg(&object_path).arg(&asm_path))?;
+    // Rust's static runtime can include std's own DWARF, even in release mode.
+    // The P4 consumer expects one LO CU, not Rust's full DWARF vocabulary.
+    // Strip only a scratch copy; retain symbols and .eh_frame for linking/CFI.
+    let stripped_runtime = scratch.0.join("liblo_runtime.a");
+    let runtime_lib = if debug == DebugMode::On {
+        run(Command::new("objcopy")
+            .arg("--strip-debug")
+            .arg(runtime_lib)
+            .arg(&stripped_runtime))?;
+        stripped_runtime.as_path()
+    } else {
+        runtime_lib
+    };
     let mut link = Command::new("gcc");
     if debug == DebugMode::On {
         link.arg("-Wl,--eh-frame-hdr");

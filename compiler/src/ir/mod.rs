@@ -1,3 +1,4 @@
+pub(crate) mod debug_info;
 mod declare;
 mod dump;
 pub mod gc_roots;
@@ -98,6 +99,8 @@ pub struct CheckedIr {
 }
 
 pub struct ProgramIr {
+    /// Source declarations for DWARF; absent from the default build.
+    pub(crate) debug_info: Option<debug_info::DebugInfo>,
     pub symbols: Vec<Symbol>,
     pub signatures: Vec<Signature>,
     pub functions: Vec<FunctionIr>,

@@ -17,9 +17,7 @@
 //! C++) use this same bit so cross-skeleton header encoding stays byte-identical.
 
 use crate::descriptors::LO_STRING_CLASS;
-use crate::object::{
-    shadow_frame_roots_offset, ClassDescriptor, Object, StringObject,
-};
+use crate::object::{shadow_frame_roots_offset, ClassDescriptor, Object, StringObject};
 
 /// Forwarding-flag bit in `gc_bits` (decision (C)). See module docs.
 pub(crate) const GC_FORWARDED_BIT: u32 = 0b1;
@@ -66,9 +64,11 @@ unsafe fn object_size(p: *mut Object) -> usize {
     let class = (*p).class_descriptor;
     if core::ptr::eq(class, &LO_STRING_CLASS) {
         let so = p as *const StringObject;
-        crate::heap_layout::string_size((*so).length as usize).unwrap_or_else(|| crate::heap_layout::lo_alloc_oom())
+        crate::heap_layout::string_size((*so).length as usize)
+            .unwrap_or_else(|| crate::heap_layout::lo_alloc_oom())
     } else {
-        crate::heap_layout::aligned_size((*class).instance_size as usize).unwrap_or_else(|| crate::heap_layout::lo_alloc_oom())
+        crate::heap_layout::aligned_size((*class).instance_size as usize)
+            .unwrap_or_else(|| crate::heap_layout::lo_alloc_oom())
     }
 }
 
