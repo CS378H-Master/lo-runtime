@@ -1,6 +1,5 @@
 //! The spec's example transcript (P4 spec p. 2–3), built from events by hand.
-//! Owner: Sarthak (P4.12b). Un-ignore once `transcript::render` is written;
-//! it must then pass byte for byte.
+//! The output must match byte for byte.
 
 use lo_debugger::transcript::{render_all, Event, FrameLine};
 
@@ -15,7 +14,6 @@ Debuggee exited with code 48
 ";
 
 #[test]
-#[ignore = "P4.12b: transcript::render not written yet"]
 fn spec_example_matches_golden() {
     let file = || "test_18.lo".to_string();
     let events = vec![
@@ -52,4 +50,33 @@ fn spec_example_matches_golden() {
         Event::Exited { code: 48 },
     ];
     assert_eq!(render_all(&events), GOLDEN);
+}
+
+#[test]
+fn authored_triples_use_the_supported_script_grammar() {
+    use lo_debugger::script::parse_script;
+
+    let scripts = [
+        ("abort", include_str!("../../tests/debugger/abort.gdb")),
+        ("calls", include_str!("../../tests/debugger/calls.gdb")),
+        (
+            "field-watch",
+            include_str!("../../tests/debugger/field-watch.gdb"),
+        ),
+        (
+            "local-watch",
+            include_str!("../../tests/debugger/local-watch.gdb"),
+        ),
+        ("memory", include_str!("../../tests/debugger/memory.gdb")),
+        ("objects", include_str!("../../tests/debugger/objects.gdb")),
+        (
+            "recursion",
+            include_str!("../../tests/debugger/recursion.gdb"),
+        ),
+        ("scalar", include_str!("../../tests/debugger/scalar.gdb")),
+    ];
+    for (name, script) in scripts {
+        let commands = parse_script(script).unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert!(!commands.is_empty(), "{name}");
+    }
 }

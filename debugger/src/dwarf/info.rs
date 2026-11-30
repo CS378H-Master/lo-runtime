@@ -1,36 +1,499 @@
-//! `.debug_info` → [`Program`]. **Owner: Sarthak (P4.8b).** LO ref §9.4.
-//!
-//! Steps: DWARF 5 unit header (`unit_length`, `version = 5`,
-//! `unit_type = DW_UT_compile`, `address_size = 8`, `debug_abbrev_offset`);
-//! walk the DIE tree; decode the tags ch. 9 names:
-//!
-//! - `DW_TAG_compile_unit` → `Program::file_name`
-//! - `DW_TAG_subprogram` (§9.4.2) → [`crate::model::Subprogram`]; require
-//!   `DW_AT_frame_base = DW_OP_call_frame_cfa`
-//! - `DW_TAG_formal_parameter` / `DW_TAG_variable` (§9.4.3) →
-//!   [`crate::model::Variable`], location via [`super::expr::decode_location`]
-//! - `DW_TAG_base_type`, `DW_TAG_pointer_type`, `DW_TAG_class_type`,
-//!   `DW_TAG_member`, `DW_TAG_inheritance` (§9.4.4) → [`crate::model::Type`].
-//!   Map DIE offsets to `TypeId`s; `DW_AT_type` references are CU-relative
-//!   (`DW_FORM_ref4`), so resolve them after the walk.
-//!
-//! Any other tag, or a form not handled, is
-//! [`crate::error::Error::Unsupported`].
-//!
-//! Done when: a fixture's decoded `Program` matches `llvm-dwarfdump
-//! --debug-info` (names, pc ranges, params incl. artificial `this`, locals in
-//! order, fbreg offsets, class members and parents).
+//! Decode the LO DWARF 5 compilation unit into the debugger's shared model.
 
-use super::abbrev::AbbrevTable;
-use crate::error::Result;
-use crate::model::Program;
+use std::collections::HashMap;
 
-/// Optional string sections; `None` when the producer inlined every string.
+use super::abbrev::{self, AbbrevTable, AttrSpec};
+use super::expr::{check_frame_base, decode_location};
+use super::reader::{str_at, Reader};
+use crate::error::{Error, Result};
+use crate::model::{ClassType, Location, Member, Program, Subprogram, Type, TypeId, Variable};
+
+const CLASS: u64 = 0x02;
+const PARAMETER: u64 = 0x05;
+const MEMBER: u64 = 0x0d;
+const POINTER: u64 = 0x0f;
+const UNIT: u64 = 0x11;
+const INHERITANCE: u64 = 0x1c;
+const BASE: u64 = 0x24;
+const SUBPROGRAM: u64 = 0x2e;
+const VARIABLE: u64 = 0x34;
+
+const LOCATION: u64 = 0x02;
+const NAME: u64 = 0x03;
+const BYTE_SIZE: u64 = 0x0b;
+const STMT_LIST: u64 = 0x10;
+const LOW_PC: u64 = 0x11;
+const HIGH_PC: u64 = 0x12;
+const ARTIFICIAL: u64 = 0x34;
+const MEMBER_LOCATION: u64 = 0x38;
+const DECL_LINE: u64 = 0x3b;
+const ENCODING: u64 = 0x3e;
+const EXTERNAL: u64 = 0x3f;
+const FRAME_BASE: u64 = 0x40;
+const TYPE: u64 = 0x49;
+
 pub struct StringSections<'a> {
     pub debug_str: Option<&'a [u8]>,
     pub debug_line_str: Option<&'a [u8]>,
 }
 
-pub fn parse(data: &[u8], abbrevs: &AbbrevTable, strings: &StringSections) -> Result<Program> {
-    todo!("P4.8b: DWARF 5 CU header + DIE walk into model::Program")
+#[derive(Clone, Copy)]
+pub(super) enum Attribute<'a> {
+    Address(u64),
+    Number(u64),
+    Signed(i64),
+    Text(&'a str),
+    Reference(u64),
+    Block(&'a [u8]),
+    Flag(bool),
+    Offset(u32),
+}
+
+pub(super) fn read_form<'a>(
+    input: &mut Reader<'a>,
+    spec: AttrSpec,
+    strings: &StringSections<'a>,
+) -> Result<Attribute<'a>> {
+    let value = match spec.form {
+        0x01 => Attribute::Address(input.u64()?),       // addr
+        0x05 => Attribute::Number(input.u16()?.into()), // data2
+        0x06 => Attribute::Number(input.u32()?.into()), // data4
+        0x07 => Attribute::Number(input.u64()?),        // data8
+        0x08 => Attribute::Text(input.cstr()?),         // string
+        0x0a => {
+            // block1
+            let length = input.u8()?;
+            Attribute::Block(input.bytes(length.into())?)
+        }
+        0x0b => Attribute::Number(input.u8()?.into()), // data1
+        0x0c => Attribute::Flag(input.u8()? != 0),     // flag
+        0x0d => Attribute::Signed(input.sleb()?),      // sdata
+        0x0e | 0x1f => {
+            // strp / line_strp
+            let offset = u64::from(input.u32()?);
+            let (data, name) = if spec.form == 0x0e {
+                (strings.debug_str, ".debug_str")
+            } else {
+                (strings.debug_line_str, ".debug_line_str")
+            };
+            let data = data.ok_or_else(|| Error::parse(name, "missing string section"))?;
+            Attribute::Text(str_at(data, offset, name)?)
+        }
+        0x0f => Attribute::Number(input.uleb()?), // udata
+        0x11 => Attribute::Reference(input.u8()?.into()), // ref1
+        0x12 => Attribute::Reference(input.u16()?.into()), // ref2
+        0x13 => Attribute::Reference(input.u32()?.into()), // ref4
+        0x14 => Attribute::Reference(input.u64()?), // ref8
+        0x15 => Attribute::Reference(input.uleb()?), // ref_udata
+        0x17 => Attribute::Offset(input.u32()?),  // sec_offset
+        0x18 => {
+            // exprloc
+            let length = input.uleb()?;
+            let length =
+                usize::try_from(length).map_err(|_| input.error("expression is too long"))?;
+            Attribute::Block(input.bytes(length)?)
+        }
+        0x19 => Attribute::Flag(true),              // flag_present
+        0x1e => Attribute::Block(input.bytes(16)?), // data16 (line table MD5)
+        0x21 => Attribute::Signed(
+            spec.implicit_const
+                .ok_or_else(|| input.error("missing implicit constant"))?,
+        ),
+        other => return Err(Error::Unsupported(format!("DW_FORM 0x{other:x}"))),
+    };
+    Ok(value)
+}
+
+struct Die<'a> {
+    offset: u64,
+    tag: u64,
+    has_children: bool,
+    attributes: HashMap<u64, Attribute<'a>>,
+    children: Vec<usize>,
+}
+
+impl<'a> Die<'a> {
+    fn read(
+        input: &mut Reader<'a>,
+        abbrevs: &AbbrevTable,
+        strings: &StringSections<'a>,
+    ) -> Result<Option<Self>> {
+        // The cursor starts immediately after the CU's four-byte initial length.
+        let offset = input.pos() as u64 + 4;
+        let code = input.uleb()?;
+        if code == 0 {
+            return Ok(None);
+        }
+        let abbrev = abbrevs
+            .get(&code)
+            .ok_or_else(|| input.error(&format!("unknown abbreviation {code}")))?;
+        let mut attributes = HashMap::new();
+        for &spec in &abbrev.attrs {
+            let value = read_form(input, spec, strings)?;
+            if attributes.insert(spec.name, value).is_some() {
+                return Err(input.error("duplicate DIE attribute"));
+            }
+        }
+        Ok(Some(Self {
+            offset,
+            tag: abbrev.tag,
+            has_children: abbrev.has_children,
+            attributes,
+            children: vec![],
+        }))
+    }
+
+    fn bad(&self, attr: u64) -> Error {
+        Error::parse(
+            ".debug_info",
+            format!(
+                "DIE 0x{:x}: missing or invalid attribute 0x{attr:x}",
+                self.offset
+            ),
+        )
+    }
+
+    fn text(&self, attr: u64) -> Result<&'a str> {
+        match self.attributes.get(&attr) {
+            Some(Attribute::Text(value)) => Ok(value),
+            _ => Err(self.bad(attr)),
+        }
+    }
+
+    fn number(&self, attr: u64) -> Result<u64> {
+        match self.attributes.get(&attr) {
+            Some(Attribute::Number(value)) => Ok(*value),
+            Some(Attribute::Signed(value)) => u64::try_from(*value).map_err(|_| self.bad(attr)),
+            _ => Err(self.bad(attr)),
+        }
+    }
+
+    fn address(&self, attr: u64) -> Result<u64> {
+        match self.attributes.get(&attr) {
+            Some(Attribute::Address(value)) => Ok(*value),
+            _ => Err(self.bad(attr)),
+        }
+    }
+
+    fn flag(&self, attr: u64) -> Result<bool> {
+        match self.attributes.get(&attr) {
+            Some(Attribute::Flag(value)) => Ok(*value),
+            None => Ok(false),
+            _ => Err(self.bad(attr)),
+        }
+    }
+
+    fn block(&self, attr: u64) -> Result<&'a [u8]> {
+        match self.attributes.get(&attr) {
+            Some(Attribute::Block(value)) => Ok(value),
+            _ => Err(self.bad(attr)),
+        }
+    }
+
+    fn type_id(&self, types: &HashMap<u64, TypeId>) -> Result<TypeId> {
+        match self.attributes.get(&TYPE) {
+            Some(Attribute::Reference(target)) => {
+                types.get(target).copied().ok_or_else(|| self.bad(TYPE))
+            }
+            _ => Err(self.bad(TYPE)),
+        }
+    }
+
+    fn line(&self) -> Result<u32> {
+        if !self.attributes.contains_key(&DECL_LINE) {
+            return Ok(0);
+        }
+        u32::try_from(self.number(DECL_LINE)?).map_err(|_| self.bad(DECL_LINE))
+    }
+
+    fn statement_list(&self) -> Result<usize> {
+        match self.attributes.get(&STMT_LIST) {
+            Some(Attribute::Offset(value)) => Ok(*value as usize),
+            _ => Err(self.bad(STMT_LIST)),
+        }
+    }
+
+    fn unsupported(&self) -> Error {
+        Error::Unsupported(format!(
+            "DW_TAG 0x{:x} at DIE 0x{:x} in this context",
+            self.tag, self.offset
+        ))
+    }
+}
+
+pub fn parse(data: &[u8], abbrevs: &AbbrevTable, strings: &StringSections<'_>) -> Result<Program> {
+    let mut input = Reader::new(data, ".debug_info");
+    let mut unit = read_unit(&mut input)?;
+    let _ = read_header(&mut unit)?;
+    let root = read_root(&mut unit, abbrevs, strings)?;
+    if !input.is_empty() {
+        return Err(Error::Unsupported(
+            "expected one LO compilation unit".into(),
+        ));
+    }
+    decode_unit(&mut unit, root, abbrevs, strings)
+}
+
+/// Read the LO CU and its line-table offset. Unrelated compilation units
+/// sometimes come from a linked runtime and use a different DWARF dialect.
+pub(super) fn parse_sections(
+    info: &[u8],
+    abbrevs: &[u8],
+    strings: &StringSections<'_>,
+) -> Result<(Program, usize)> {
+    let mut input = Reader::new(info, ".debug_info");
+    let mut found = None;
+    while !input.is_empty() {
+        let mut unit = read_unit(&mut input)?;
+        let version = unit.u16()?;
+        if version != 5 {
+            continue;
+        }
+        let kind = unit.u8()?;
+        let address_size = unit.u8()?;
+        if kind != 1 || address_size != 8 {
+            continue;
+        }
+        let abbrev_offset = unit.u32()? as usize;
+        let table = abbrev::parse(
+            abbrevs
+                .get(abbrev_offset..)
+                .ok_or_else(|| unit.error("abbreviation offset outside section"))?,
+        )?;
+        let root = read_root(&mut unit, &table, strings)?;
+        if !root.text(NAME)?.ends_with(".lo") {
+            continue;
+        }
+        if found.is_some() {
+            return Err(Error::Unsupported("multiple LO compilation units".into()));
+        }
+        let line_offset = root.statement_list()?;
+        found = Some((decode_unit(&mut unit, root, &table, strings)?, line_offset));
+    }
+    found.ok_or_else(|| Error::parse(".debug_info", "no DWARF 5 LO compilation unit"))
+}
+
+fn read_unit<'a>(input: &mut Reader<'a>) -> Result<Reader<'a>> {
+    let length = input.u32()?;
+    if length >= 0xfffffff0 {
+        return Err(Error::Unsupported(
+            "DWARF64 or reserved compilation-unit length".into(),
+        ));
+    }
+    input.subreader(length as usize)
+}
+
+fn read_header(input: &mut Reader<'_>) -> Result<u32> {
+    if input.u16()? != 5 || input.u8()? != 1 || input.u8()? != 8 {
+        return Err(Error::Unsupported(
+            "expected a DWARF 5 compile unit with 8-byte addresses".into(),
+        ));
+    }
+    input.u32()
+}
+
+fn read_root<'a>(
+    input: &mut Reader<'a>,
+    abbrevs: &AbbrevTable,
+    strings: &StringSections<'a>,
+) -> Result<Die<'a>> {
+    let root = Die::read(input, abbrevs, strings)?
+        .ok_or_else(|| input.error("no compilation unit DIE"))?;
+    if root.tag != UNIT {
+        return Err(root.unsupported());
+    }
+    Ok(root)
+}
+
+fn decode_unit<'a>(
+    input: &mut Reader<'a>,
+    root: Die<'a>,
+    abbrevs: &AbbrevTable,
+    strings: &StringSections<'a>,
+) -> Result<Program> {
+    let mut parents = Vec::new();
+    if root.has_children {
+        parents.push(0);
+    }
+    let mut dies = vec![root];
+    while let Some(&parent) = parents.last() {
+        if let Some(die) = Die::read(input, abbrevs, strings)? {
+            let index = dies.len();
+            dies[parent].children.push(index);
+            if die.has_children {
+                parents.push(index);
+            }
+            dies.push(die);
+        } else {
+            parents.pop();
+        }
+    }
+    if !input.is_empty() {
+        return Err(input.error("unexpected bytes after the DIE tree"));
+    }
+
+    let root = &dies[0];
+    let types: HashMap<_, _> = root
+        .children
+        .iter()
+        .map(|&index| &dies[index])
+        .filter(|die| matches!(die.tag, BASE | POINTER | CLASS))
+        .enumerate()
+        .map(|(id, die)| (die.offset, id))
+        .collect();
+    let mut program = Program {
+        file_name: root.text(NAME)?.into(),
+        ..Program::default()
+    };
+    for &index in &root.children {
+        let die = &dies[index];
+        match die.tag {
+            BASE | POINTER | CLASS => program.types.push(decode_type(die, &dies, &types)?),
+            SUBPROGRAM => program
+                .subprograms
+                .push(decode_function(die, &dies, &types)?),
+            VARIABLE => program.globals.push(decode_variable(die, &types, true)?),
+            _ => return Err(die.unsupported()),
+        }
+    }
+    for ty in &program.types {
+        let target = match ty {
+            Type::Pointer { pointee } => Some(*pointee),
+            Type::Class(class) => class.parent,
+            _ => None,
+        };
+        if target.is_some_and(|id| !matches!(program.types.get(id), Some(Type::Class(_)))) {
+            return Err(Error::parse(
+                ".debug_info",
+                "pointer or inheritance target is not a class",
+            ));
+        }
+    }
+    Ok(program)
+}
+
+fn decode_type(die: &Die<'_>, dies: &[Die<'_>], types: &HashMap<u64, TypeId>) -> Result<Type> {
+    if die.tag != CLASS && !die.children.is_empty() {
+        return Err(die.unsupported());
+    }
+    let byte_size = die.number(BYTE_SIZE)?;
+    match die.tag {
+        BASE => match (die.text(NAME)?, byte_size, die.number(ENCODING)?) {
+            ("int", 4, 5) => Ok(Type::Int),
+            ("bool", 1, 2) => Ok(Type::Bool),
+            (name, _, _) => Err(Error::Unsupported(format!("invalid LO base type {name}"))),
+        },
+        POINTER if byte_size == 8 => Ok(Type::Pointer {
+            pointee: die.type_id(types)?,
+        }),
+        CLASS => {
+            let mut class = ClassType {
+                name: die.text(NAME)?.into(),
+                byte_size,
+                parent: None,
+                members: vec![],
+            };
+            for &index in &die.children {
+                let child = &dies[index];
+                if !child.children.is_empty() {
+                    return Err(child.unsupported());
+                }
+                match child.tag {
+                    MEMBER => class.members.push(Member {
+                        name: child.text(NAME)?.into(),
+                        type_id: child.type_id(types)?,
+                        offset: child.number(MEMBER_LOCATION)?,
+                    }),
+                    INHERITANCE
+                        if class.parent.is_none() && child.number(MEMBER_LOCATION)? == 0 =>
+                    {
+                        class.parent = Some(child.type_id(types)?)
+                    }
+                    _ => return Err(child.unsupported()),
+                }
+            }
+            Ok(Type::Class(class))
+        }
+        _ => Err(die.unsupported()),
+    }
+}
+
+fn decode_function(
+    die: &Die<'_>,
+    dies: &[Die<'_>],
+    types: &HashMap<u64, TypeId>,
+) -> Result<Subprogram> {
+    check_frame_base(die.block(FRAME_BASE)?)?;
+    let low_pc = die.address(LOW_PC)?;
+    let high_pc = low_pc
+        .checked_add(die.number(HIGH_PC)?)
+        .ok_or_else(|| die.bad(HIGH_PC))?;
+    let mut function = Subprogram {
+        name: die.text(NAME)?.into(),
+        low_pc,
+        high_pc,
+        external: die.flag(EXTERNAL)?,
+        decl_line: die.line()?,
+        return_type: die
+            .attributes
+            .contains_key(&TYPE)
+            .then(|| die.type_id(types))
+            .transpose()?,
+        params: vec![],
+        locals: vec![],
+    };
+    for &index in &die.children {
+        let child = &dies[index];
+        match child.tag {
+            PARAMETER => function.params.push(decode_variable(child, types, false)?),
+            VARIABLE => function.locals.push(decode_variable(child, types, false)?),
+            _ => return Err(child.unsupported()),
+        }
+    }
+    Ok(function)
+}
+
+fn decode_variable(die: &Die<'_>, types: &HashMap<u64, TypeId>, global: bool) -> Result<Variable> {
+    if !die.children.is_empty() {
+        return Err(die.unsupported());
+    }
+    let location = decode_location(die.block(LOCATION)?)?;
+    if global != matches!(location, Location::Static(_)) {
+        return Err(die.bad(LOCATION));
+    }
+    Ok(Variable {
+        name: die.text(NAME)?.into(),
+        type_id: die.type_id(types)?,
+        decl_line: die.line()?,
+        artificial: die.flag(ARTIFICIAL)?,
+        location,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_inline_and_offset_strings() {
+        let strings = StringSections {
+            debug_str: Some(b"\0first\0"),
+            debug_line_str: Some(b"\0file.lo\0"),
+        };
+        for (form, bytes, expected) in [
+            (0x08, &b"name\0"[..], "name"),
+            (0x0e, &[1, 0, 0, 0], "first"),
+            (0x1f, &[1, 0, 0, 0], "file.lo"),
+        ] {
+            let mut input = Reader::new(bytes, "test");
+            let spec = AttrSpec {
+                name: NAME,
+                form,
+                implicit_const: None,
+            };
+            let result = read_form(&mut input, spec, &strings).unwrap();
+            assert!(matches!(result, Attribute::Text(value) if value == expected));
+            assert!(input.is_empty());
+        }
+    }
 }

@@ -20,7 +20,7 @@ pub mod line;
 pub mod reader;
 
 use crate::elf::ElfFile;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::model::{LineTable, Program};
 
 /// Everything the engine needs from the binary.
@@ -33,13 +33,20 @@ pub struct DebugData {
 
 /// Decode `.debug_abbrev` + `.debug_info`, `.debug_line`, and `.eh_frame`.
 pub fn load(elf: &ElfFile) -> Result<DebugData> {
-    let abbrevs = abbrev::parse(elf.require(".debug_abbrev")?)?;
     let strings = info::StringSections {
         debug_str: elf.section(".debug_str").map(|s| elf.section_data(s)),
         debug_line_str: elf.section(".debug_line_str").map(|s| elf.section_data(s)),
     };
-    let program = info::parse(elf.require(".debug_info")?, &abbrevs, &strings)?;
-    let lines = line::parse(elf.require(".debug_line")?, &strings)?;
+    let (program, line_offset) = info::parse_sections(
+        elf.require(".debug_info")?,
+        elf.require(".debug_abbrev")?,
+        &strings,
+    )?;
+    let line_data = elf
+        .require(".debug_line")?
+        .get(line_offset..)
+        .ok_or_else(|| Error::parse(".debug_line", "CU line offset outside section"))?;
+    let lines = line::parse(line_data, &strings)?;
     let eh_frame = elf
         .section(".eh_frame")
         .ok_or_else(|| crate::error::Error::parse(".eh_frame", "section not present"))?;

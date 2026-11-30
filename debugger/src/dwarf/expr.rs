@@ -1,23 +1,55 @@
-//! DWARF location expressions. **Owner: Sarthak (P4.8d).** LO ref §9.5.
-//!
-//! The subset is exactly three operations, each used alone:
-//! `DW_OP_call_frame_cfa` (0x9c) for `DW_AT_frame_base`, `DW_OP_fbreg`
-//! (0x91, SLEB128 offset) for params/locals, `DW_OP_addr` (0x03, 8-byte
-//! address) for CU-level globals. Anything else, or extra trailing bytes,
-//! is [`crate::error::Error::Unsupported`].
-//!
-//! Done when: unit tests decode each form and reject e.g. `DW_OP_breg6`.
+//! Single-op location expressions from LO reference §9.5.
 
-use crate::error::Result;
+use super::reader::Reader;
+use crate::error::{Error, Result};
 use crate::model::Location;
 
-/// Decode a variable's `DW_AT_location` exprloc.
 pub fn decode_location(ops: &[u8]) -> Result<Location> {
-    todo!("P4.8d: DW_OP_fbreg | DW_OP_addr")
+    let mut op = Reader::new(ops, "DW_AT_location");
+    let location = match op.u8()? {
+        0x91 => Location::FrameOffset(op.sleb()?),
+        0x03 => Location::Static(op.u64()?),
+        opcode => {
+            return Err(Error::Unsupported(format!(
+                "DW_AT_location opcode 0x{opcode:x}"
+            )))
+        }
+    };
+    if !op.is_empty() {
+        return Err(Error::Unsupported(
+            "multiple DW_AT_location operations".into(),
+        ));
+    }
+    Ok(location)
 }
 
-/// Check that a subprogram's `DW_AT_frame_base` is exactly
-/// `DW_OP_call_frame_cfa`.
 pub fn check_frame_base(ops: &[u8]) -> Result<()> {
-    todo!("P4.8d: DW_OP_call_frame_cfa")
+    if ops == [0x9c] {
+        Ok(())
+    } else {
+        Err(Error::Unsupported(
+            "DW_AT_frame_base must be DW_OP_call_frame_cfa".into(),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_only_complete_single_op_expressions() {
+        assert_eq!(
+            decode_location(&[0x91, 0xb8, 0x7f]).unwrap(),
+            Location::FrameOffset(-72)
+        );
+        assert_eq!(
+            decode_location(&[3, 1, 2, 3, 4, 5, 6, 7, 8]).unwrap(),
+            Location::Static(0x0807060504030201)
+        );
+        assert!(decode_location(&[0x76, 0]).is_err());
+        assert!(decode_location(&[0x91, 0, 0x9c]).is_err());
+        assert!(check_frame_base(&[0x9c]).is_ok());
+        assert!(check_frame_base(&[0x9c, 0x9c]).is_err());
+    }
 }

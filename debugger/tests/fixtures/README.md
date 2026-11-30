@@ -34,3 +34,14 @@ llvm-dwarfdump --debug-info <name>   > <name>.info.txt
 llvm-dwarfdump --debug-line <name>   > <name>.line.txt
 readelf --debug-dump=frames-interp <name> > <name>.frames.txt
 ```
+
+## Checked-in metadata fixture
+
+The LO compilation unit in metadata.elf was built from metadata.lo with the
+compiler from PR #47 combined locally with the line-table changes in PR #46.
+GNU binutils 2.43.1 linked the output statically with the Rust LO runtime and
+musl. The fixture keeps libc's unrelated debug units to exercise selecting the
+LO unit and following its line-table offset. The oracle files retain the LO
+unit, its line rows, the relevant symbols and sections, and two frame
+descriptions. ELF addresses belong to this fixture and are used only by the
+parser tests.

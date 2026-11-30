@@ -24,7 +24,7 @@
 //! with several locals is assumed one `NAME = V` per line; `bt-line` has
 //! three spaces after `#K` in the spec example.
 //!
-//! Done when: `tests/transcript_spec_example.rs` passes (un-ignore it).
+//! Verified by `tests/transcript_spec_example.rs` passes (un-ignore it).
 
 /// One observable result of a command. `run`, `continue`, `delete` and
 /// `set var` produce no event of their own; a resume yields only the stop or
@@ -87,7 +87,75 @@ pub struct FrameLine {
 /// The transcript text for one event, newline-terminated (possibly several
 /// lines).
 pub fn render(event: &Event) -> String {
-    todo!("P4.12b: one arm per grammar production")
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    match event {
+        Event::BreakpointSet {
+            number,
+            file,
+            line,
+            function,
+        } => writeln!(
+            out,
+            "Breakpoint {number} at {}:{line} ({function})",
+            basename(file)
+        ),
+        Event::WatchpointSet { number, expr } => {
+            writeln!(out, "Hardware watchpoint {number}: {expr}")
+        }
+        Event::BreakpointHit { number, file, line } => {
+            writeln!(out, "Hit breakpoint {number}: {}:{line}", basename(file))
+        }
+        Event::WatchpointHit {
+            number,
+            expr,
+            file,
+            line,
+            old,
+            new,
+        } => writeln!(
+            out,
+            "Hit watchpoint {number}: {expr} at {}:{line}\nOld value = {old}\nNew value = {new}",
+            basename(file)
+        ),
+        Event::Stopped { file, line } => writeln!(out, "Stopped: {}:{line}", basename(file)),
+        Event::Backtrace(frames) => {
+            for frame in frames {
+                let args = frame
+                    .args
+                    .iter()
+                    .map(|(name, value)| format!("{name}={value}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                writeln!(
+                    out,
+                    "#{}   {} ({args}) at {}:{}",
+                    frame.level,
+                    frame.function,
+                    basename(&frame.file),
+                    frame.line
+                )
+                .expect("writing to String cannot fail");
+            }
+            Ok(())
+        }
+        Event::Value { expr, value } => writeln!(out, "{expr} = {value}"),
+        Event::Locals(locals) if locals.is_empty() => writeln!(out, "No locals."),
+        Event::Locals(locals) => {
+            for (name, value) in locals {
+                writeln!(out, "{name} = {value}").expect("writing to String cannot fail");
+            }
+            Ok(())
+        }
+        Event::Exited { code } => writeln!(out, "Debuggee exited with code {code}"),
+    }
+    .expect("writing to String cannot fail");
+    out
+}
+
+fn basename(file: &str) -> &str {
+    file.rsplit('/').next().unwrap_or(file)
 }
 
 /// Concatenate [`render`] over a run's events.

@@ -1,0 +1,9 @@
+class Box () {
+    int get() { return 1; }
+}
+class Main () {
+    int main() {
+        Box box;
+        return box.get();
+    }
+}

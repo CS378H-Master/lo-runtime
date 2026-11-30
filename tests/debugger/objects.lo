@@ -1,0 +1,21 @@
+class Base (int count;) [
+    Base(int n) {
+        count = n;
+    }
+] {}
+class Child extends Base (bool enabled; String label; Base link;) [
+    Child(Base other) {
+        super(7);
+        enabled = true;
+        label = "oak";
+        link = other;
+    }
+] {}
+class Main () {
+    int main() {
+        Base base, item;
+        base = new Base(2);
+        item = new Child(base);
+        return 0;
+    }
+}

@@ -1,7 +1,7 @@
 # Debugger conformance triples (P4 deliverable 3)
 
-**Owner: Sarthak (P4.13).** We need at least 8 triples and are aiming for 10.
-Each triple is a program, a command script, and a golden transcript:
+**Owner: Sarthak (P4.13).** Eight triples pair a program, a command script,
+and a golden transcript:
 
 ```
 tests/debugger/<name>.lo        # LO program
@@ -20,17 +20,26 @@ When the instructor's triples are published, switch to their file naming.
   watchpoint rule (D6, D10).
 - Together the triples must exercise every spec §2.2 feature at least once.
 
-## Planned triples (agent context §8.2)
+## Cases
 
-| # | Program | Script exercises |
-|---|---|---|
-| T1 | Straight-line `Main.main` with int and bool locals | `break file:line`, `run`, `print`, `info locals`, `continue`, exit code |
-| T2 | Two classes and a method call | `break <function>`, `step` into the method, `next` over a call, `backtrace` with ARGS (`this` omitted) |
-| T3 | **Recursion** (factorial), required | Breakpoint at the base case; `backtrace` through *n* frames; `next` over a recursive call |
-| T4 | Class-typed local, null and then constructed; a subclass held in a superclass variable | `print` as `null`, then as `Class@<heap> (...)` with the dynamic class; a String field and a reference field |
-| T5 | **Watchpoint** on an int local in a loop, required | `watch`, `continue` twice (old/new values, write-site line), `delete`, `continue` to exit |
-| T6 | Watchpoint on `this.field` and on a reference field | Field watch; where the write happens in the barrier; numbering shared with breakpoints |
-| T7 | Locals and fields | `set var` on an int, a bool and a field; `x/1dw *(int*)((char*)c + 16)`; `print $rax` after `stepi` |
-| T8 | Runtime abort (101 or 102) | Stop before the abort; `continue` to `Debuggee exited with code 101` |
-| T9 | Several breakpoints | `delete <n>`, `stepi` `Stopped:` lines |
-| T10 | Strings with quotes or escapes | String rendering and escaping |
+| Case | Coverage |
+|---|---|
+| scalar | File:line breakpoints, default initialization, signed ints, bools, and locals in declaration order |
+| calls | Step into a call, named arguments in a backtrace, delete a breakpoint, and step over a call |
+| recursion | Function breakpoints and a backtrace through four recursive frames |
+| objects | Null and dynamic-class rendering, inherited fields, a String, and a reference field |
+| local-watch | Two changes to a watched local, deletion, and continuation |
+| field-watch | Scalar and reference-field writes, a stop inside the write barrier, and shared numbering |
+| memory | Local, field, and register writes, a four-byte signed memory read, and pointer casts |
+| abort | Instruction stepping, register inspection, and runtime null-dispatch exit code 102 |
+
+## Oracle provenance
+
+The goldens were transcribed from GDB 15.2 on an x86-64 Alpine Linux VM, using
+the compiler from PR #47 with the final PR #46 line-table changes and the Rust
+LO runtime. GDB reports exit codes in octal. The goldens use decimal and omit
+debuggee output, native addresses, the implicit receiver, and non-LO frames.
+The object case also uses GDB memory reads to check the dynamic class and
+String contents. The VM runs used software watchpoints to verify the values
+and the LO writes. Recheck both watch cases with hardware watchpoints and the
+combined debugger on the course host.
