@@ -2,12 +2,14 @@
 //! Built only under `-g`, before the typed AST is dropped; register IDs survive
 //! root insertion and allocation. Byte locations are assigned later by Frame.
 
+use std::collections::HashMap;
+
 use crate::ast::Type;
 use crate::layout::{class_layout, ClassLayout, Target};
 use crate::symbols;
 use crate::type_checker::{ClassTable, TypedConstructor, TypedMethodBody, TypedProgram, TypedVar};
 
-use super::{ProgramIr, SymbolId, VirtualRegId};
+use super::{FunctionIr, ProgramIr, SymbolId, VirtualRegId};
 
 pub struct DebugInfo {
     pub classes: Vec<DebugClass>,
@@ -43,6 +45,7 @@ impl DebugInfo {
         ir: &ProgramIr,
         target: Target,
     ) -> Result<Self, String> {
+        let functions: HashMap<_, _> = ir.functions.iter().map(|f| (f.symbol, f)).collect();
         let mut info = Self {
             classes: vec![],
             functions: vec![],
@@ -70,6 +73,7 @@ impl DebugInfo {
                 };
                 info.functions.push(DebugFunction::new(
                     ir,
+                    &functions,
                     &symbols::constructor(class_name, formals.len()),
                     class_name,
                     class_name,
@@ -86,6 +90,7 @@ impl DebugInfo {
                 };
                 info.functions.push(DebugFunction::new(
                     ir,
+                    &functions,
                     &symbols::method(class_name, &method.method_name),
                     class_name,
                     &method.method_name,
@@ -106,6 +111,7 @@ impl DebugFunction {
     #[allow(clippy::too_many_arguments)]
     fn new(
         ir: &ProgramIr,
+        functions: &HashMap<SymbolId, &FunctionIr>,
         link_name: &str,
         class: &str,
         name: &str,
@@ -117,10 +123,8 @@ impl DebugFunction {
         let symbol = ir
             .find_symbol(link_name)
             .ok_or_else(|| format!("debug: missing {link_name}"))?;
-        let function = ir
-            .functions
-            .iter()
-            .find(|f| f.symbol == symbol)
+        let function = functions
+            .get(&symbol)
             .ok_or_else(|| format!("debug: no body for {link_name}"))?;
         let mut variables = vec![];
         let mut add = |declaration: TypedVar, parameter, artificial| -> Result<(), String> {

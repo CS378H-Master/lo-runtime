@@ -2,6 +2,7 @@
 //! values and resolves labels; no offsets or expression lengths are guessed.
 //! Source declarations come from IR's debug side table, storage from Frame.
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::ast::Type;
@@ -89,9 +90,11 @@ pub(super) fn emit(
         .debug_info
         .as_ref()
         .ok_or("debug: missing source side table")?;
+    let functions: HashMap<_, _> = program.functions.iter().map(|f| (f.symbol, f)).collect();
     let mut out = Writer {
         items: vec![],
         expression: 0,
+        class_names: info.classes.iter().map(|c| c.name.as_str()).collect(),
     };
     out.abbreviations();
     out.directive(".section .debug_info,\"\",@progbits");
@@ -113,10 +116,8 @@ pub(super) fn emit(
     out.directive(".long .Ldebug_line0");
     out.types(info)?;
     for function in &info.functions {
-        let ir_function = program
-            .functions
-            .iter()
-            .find(|f| f.symbol == function.symbol)
+        let ir_function = functions
+            .get(&function.symbol)
             .ok_or("debug: source function has no IR body")?;
         let allocated = allocation
             .function_allocations
@@ -130,7 +131,6 @@ pub(super) fn emit(
             &function.return_type,
             function.decl_line,
             false,
-            info,
         )?;
         for variable in &function.variables {
             let declaration = &variable.declaration;
@@ -142,7 +142,7 @@ pub(super) fn emit(
                 Abbrev::Variable
             });
             out.string(&declaration.name);
-            out.type_ref(&declaration.ty, info)?;
+            out.type_ref(&declaration.ty)?;
             out.uleb(declaration.line);
             let home = allocated
                 .register_locations
@@ -156,14 +156,13 @@ pub(super) fn emit(
         }
         out.byte(0); // end subprogram children
     }
-    out.function("main", "main", &Type::Int, 0, true, info)?;
+    out.function("main", "main", &Type::Int, 0, true)?;
     for (slot, name) in symbols::PREBOUND.iter().enumerate() {
         out.abbrev(Abbrev::Variable);
         out.string(name);
-        out.type_ref(
-            &Type::Class(if *name == "in" { "Input" } else { "Output" }.into()),
-            info,
-        )?;
+        out.type_ref(&Type::Class(
+            if *name == "in" { "Input" } else { "Output" }.into(),
+        ))?;
         out.uleb(0);
         out.expression(|out| {
             out.byte(dw::OP_ADDR);
@@ -180,12 +179,13 @@ pub(super) fn emit(
     Ok(out.items)
 }
 
-struct Writer {
+struct Writer<'a> {
+    class_names: HashSet<&'a str>,
     items: Vec<Item>,
     expression: usize,
 }
 
-impl Writer {
+impl Writer<'_> {
     fn directive(&mut self, text: impl Into<String>) {
         self.items.push(Item::Directive(text.into()));
     }
@@ -215,12 +215,12 @@ impl Writer {
         write(self);
         self.label(format!(".Ldebug_expr_end{id}"));
     }
-    fn type_ref(&mut self, ty: &Type, info: &DebugInfo) -> Result<(), String> {
+    fn type_ref(&mut self, ty: &Type) -> Result<(), String> {
         let label = match ty {
             Type::Int => ".Ldebug_int".into(),
             Type::Bool => ".Ldebug_bool".into(),
             Type::String => ".Ldebug_ptr_String".into(),
-            Type::Class(name) if info.classes.iter().any(|c| c.name == *name) => {
+            Type::Class(name) if self.class_names.contains(name.as_str()) => {
                 format!(".Ldebug_ptr_{name}")
             }
             _ => return Err(format!("debug: unsupported source type {ty:?}")),
@@ -262,7 +262,7 @@ impl Writer {
             for field in class.layout.fields.iter().filter(|f| f.owner == class.name) {
                 self.abbrev(Abbrev::Member);
                 self.string(&field.name);
-                self.type_ref(&field.ty, info)?;
+                self.type_ref(&field.ty)?;
                 self.uleb(field.offset);
             }
             if children {
@@ -277,7 +277,6 @@ impl Writer {
         self.byte(NATIVE.ptr);
         self.reference(&format!(".Ldebug_class_{name}"));
     }
-    #[allow(clippy::too_many_arguments)]
     fn function(
         &mut self,
         name: &str,
@@ -285,7 +284,6 @@ impl Writer {
         result: &Type,
         line: u32,
         external: bool,
-        info: &DebugInfo,
     ) -> Result<(), String> {
         self.abbrev(if external {
             Abbrev::Wrapper
@@ -302,7 +300,7 @@ impl Writer {
         self.uleb(line);
         self.byte(u8::from(external));
         if *result != Type::Void {
-            self.type_ref(result, info)?;
+            self.type_ref(result)?;
         }
         Ok(())
     }
