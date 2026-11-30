@@ -28,6 +28,8 @@ fn example() -> ProgramIr {
             register_names: vec![],
             root_slots: 0,
             entry: BlockId(0),
+            decl_line: 1,
+            end_line: 1,
             blocks: vec![
                 BasicBlock {
                     instructions: vec![],
@@ -1119,11 +1121,13 @@ fn terminators_carry_their_statement_lines_and_connecting_jumps_carry_none() {
         "only `break` is a jump with a line: {ends:?}"
     );
 
-    // The implicit return closing a void body takes the last statement's line.
+    // The hidden return closing a void body has no line of its own; the
+    // function records its closing brace for the line marks.
     let g = function(&program, "lo_method_1_T_1_g");
     let last = g.blocks.last().expect("g has blocks");
     assert!(matches!(last.terminator, Terminator::Return(None)));
-    assert_eq!(last.terminator_line, Some(20));
+    assert_eq!(last.terminator_line, None);
+    assert_eq!(g.end_line, 21);
 }
 
 #[test]
@@ -1346,7 +1350,13 @@ fn debug_build_gives_every_function_its_frame_info() {
     let assembly = |debug| {
         let ir = checked_ir(NAMED_REFS_SOURCE, debug);
         let allocation = allocate_registers(&ir, &TargetConstraints::system_v(), debug);
-        crate::codegen::emit_program(ir.program(), &allocation, debug).expect("emits")
+        crate::codegen::emit_program(
+            ir.program(),
+            &allocation,
+            debug,
+            std::path::Path::new("test.lo"),
+        )
+        .expect("emits")
     };
 
     assert!(!assembly(DebugMode::Off).contains(".cfi"));
@@ -1380,5 +1390,309 @@ fn debug_build_gives_every_function_its_frame_info() {
             "the three frame-info states follow {}",
             lines[start - 1]
         );
+    }
+}
+
+const LINE_TABLE_SOURCE: &str = "class Main () {
+    int main() {
+        Calc c;
+        c = new Calc();
+        c.skip();
+        return c.count(3);
+    }
+}
+class Calc () {
+    int count(int n) {
+        while ((n > 0)) {
+            n = (n - 1);
+        }
+        if ((n = 0)) {
+            return 1;
+        } else {
+            return 0;
+        }
+    }
+    void skip() {
+        while (true) {
+            break;
+        }
+    }
+    void nest(int n) {
+        while ((n > 0)) {
+            while ((n > 5)) {
+                n = (n - 1);
+            }
+            n = (n - 2); } }
+    void spin(int n) { while ((n > 0)) {
+            n = (n - 1);
+        } }
+    void pick(int n) {
+        if ((n > 0)) { ; } else {
+            n = 1;
+        }
+    }
+}
+";
+
+/// Each function in `-g` assembly: its name, then the lines after its label up
+/// to and including `.cfi_endproc`.
+fn asm_functions(asm: &str) -> Vec<(String, Vec<String>)> {
+    let mut functions: Vec<(String, Vec<String>)> = vec![];
+    let mut in_function = false;
+    for line in asm.lines() {
+        let text = line.trim();
+        if !line.starts_with(' ') && !line.starts_with('.') && text.ends_with(':') {
+            functions.push((text.trim_end_matches(':').to_string(), vec![]));
+            in_function = true;
+        } else if in_function {
+            functions.last_mut().unwrap().1.push(text.to_string());
+            in_function = text != ".cfi_endproc";
+        }
+    }
+    // Data labels (descriptors, strings) are not functions.
+    functions.retain(|(_, lines)| lines.iter().any(|line| line == ".cfi_startproc"));
+    functions
+}
+
+fn asm_function<'a>(functions: &'a [(String, Vec<String>)], name: &str) -> &'a [String] {
+    &functions
+        .iter()
+        .find(|(n, _)| n == name)
+        .unwrap_or_else(|| panic!("no function {name}"))
+        .1
+}
+
+#[derive(Debug, PartialEq)]
+struct Mark {
+    line: u32,
+    stopping_point: bool,
+    prologue_end: bool,
+}
+
+/// The line marks in a function, in order.
+fn line_marks(lines: &[String]) -> Vec<Mark> {
+    lines
+        .iter()
+        .filter_map(|line| line.strip_prefix(".loc 1 "))
+        .map(|mark| Mark {
+            line: mark.split(' ').next().unwrap().parse().unwrap(),
+            stopping_point: mark.contains("is_stmt 1"),
+            prologue_end: mark.ends_with("prologue_end"),
+        })
+        .collect()
+}
+
+/// The last line mark before the first `ret` in a function.
+fn return_mark(lines: &[String]) -> &str {
+    let ret = lines.iter().position(|l| l == "ret").unwrap();
+    lines[..ret]
+        .iter()
+        .rev()
+        .find(|l| l.starts_with(".loc"))
+        .unwrap()
+}
+
+fn line_table_asm(debug: DebugMode) -> String {
+    use register_allocator::{allocate_registers, TargetConstraints};
+    let ir = checked_ir(LINE_TABLE_SOURCE, debug);
+    let allocation = allocate_registers(&ir, &TargetConstraints::system_v(), debug);
+    let source = std::path::Path::new("test.lo");
+    crate::codegen::emit_program(ir.program(), &allocation, debug, source).expect("emits")
+}
+
+/// `LINE_TABLE_SOURCE`'s methods and their declaration lines.
+const DECLARED_METHODS: [(&str, u32); 6] = [
+    ("lo_method_4_Main_4_main", 2),
+    ("lo_method_4_Calc_5_count", 10),
+    ("lo_method_4_Calc_4_skip", 20),
+    ("lo_method_4_Calc_4_nest", 25),
+    ("lo_method_4_Calc_4_spin", 31),
+    ("lo_method_4_Calc_4_pick", 34),
+];
+
+fn is_declared(name: &str) -> bool {
+    DECLARED_METHODS.iter().any(|(method, _)| *method == name)
+}
+
+#[test]
+fn default_build_has_no_line_table() {
+    let asm = line_table_asm(DebugMode::Off);
+    assert!(!asm.contains(".loc") && !asm.contains(".file"));
+}
+
+#[test]
+fn debug_build_names_the_source_file() {
+    let asm = line_table_asm(DebugMode::On);
+    assert!(asm.contains(".file 1 \"test.lo\"\n"));
+    assert!(asm.contains(".section .debug_line,\"\",@progbits\n.Ldebug_line0:\n"));
+}
+
+#[test]
+fn debug_build_emits_compiler_written_functions_first_without_marks() {
+    let functions = asm_functions(&line_table_asm(DebugMode::On));
+    let first_declared = functions
+        .iter()
+        .position(|(name, _)| is_declared(name))
+        .unwrap();
+    assert!(functions[first_declared..]
+        .iter()
+        .all(|(name, _)| is_declared(name)));
+    for (name, lines) in &functions[..first_declared] {
+        assert!(line_marks(lines).is_empty(), "{name} has no line marks");
+    }
+}
+
+#[test]
+fn debug_build_starts_each_method_at_its_declaration_without_stopping() {
+    let functions = asm_functions(&line_table_asm(DebugMode::On));
+    for (name, decl_line) in DECLARED_METHODS {
+        let lines = asm_function(&functions, name);
+        let entry = Mark {
+            line: decl_line,
+            stopping_point: false,
+            prologue_end: false,
+        };
+        assert_eq!(
+            line_marks(lines)[0],
+            entry,
+            "{name} starts at its declaration"
+        );
+        assert_eq!(
+            lines[1], ".cfi_startproc",
+            "{name}: the mark is before push rbp"
+        );
+    }
+    // spin's loop test is on its declaration line, and is still that line's
+    // stopping point.
+    let spin = asm_function(&functions, "lo_method_4_Calc_4_spin");
+    let loop_test = Mark {
+        line: 31,
+        stopping_point: true,
+        prologue_end: false,
+    };
+    assert!(line_marks(spin).contains(&loop_test), "{spin:#?}");
+}
+
+#[test]
+fn debug_build_has_one_prologue_end_per_method() {
+    let functions = asm_functions(&line_table_asm(DebugMode::On));
+    for (name, _) in DECLARED_METHODS {
+        let marks = line_marks(asm_function(&functions, name));
+        let prologue_ends = marks.iter().filter(|mark| mark.prologue_end).count();
+        assert_eq!(prologue_ends, 1, "{name}");
+    }
+}
+
+#[test]
+fn debug_build_has_one_stopping_point_per_line() {
+    let functions = asm_functions(&line_table_asm(DebugMode::On));
+    for (name, _) in DECLARED_METHODS {
+        let marks = line_marks(asm_function(&functions, name));
+        let mut stopped = std::collections::HashSet::new();
+        assert!(
+            marks
+                .iter()
+                .filter(|mark| mark.stopping_point)
+                .all(|mark| stopped.insert(mark.line)),
+            "{name}: {marks:#?}"
+        );
+    }
+}
+
+#[test]
+fn debug_build_ends_every_setup_block_in_a_prologue_end_jump() {
+    let functions = asm_functions(&line_table_asm(DebugMode::On));
+    // The jump runs once per call, after all setup, whatever the first
+    // statement is.
+    for (name, _) in DECLARED_METHODS {
+        let lines = asm_function(&functions, name);
+        let prologue_end = lines
+            .iter()
+            .position(|l| l.ends_with("prologue_end"))
+            .unwrap();
+        assert!(
+            lines[prologue_end + 1].starts_with("jmp "),
+            "{name}: {lines:#?}"
+        );
+    }
+    // count starts with a while: the jump names the loop's line, and the loop
+    // test keeps line 11's stopping point.
+    let count = asm_function(&functions, "lo_method_4_Calc_5_count");
+    assert!(count.contains(&".loc 1 11 0 is_stmt 0 prologue_end".to_string()));
+    let loop_test = Mark {
+        line: 11,
+        stopping_point: true,
+        prologue_end: false,
+    };
+    assert!(line_marks(count).contains(&loop_test));
+    // Main.main's local `c` gets its default (null) before `prologue_end`, so a
+    // breakpoint on the method already sees `c = null`.
+    let main = asm_function(&functions, "lo_method_4_Main_4_main");
+    let pushed = main.iter().position(|l| l == "call lo_push_frame").unwrap();
+    let prologue_end = main
+        .iter()
+        .position(|l| l.ends_with("prologue_end"))
+        .unwrap();
+    assert!(
+        main[pushed + 1..prologue_end]
+            .iter()
+            .any(|l| l.ends_with(", 0")),
+        "{main:#?}"
+    );
+}
+
+#[test]
+fn debug_build_puts_the_hidden_return_on_the_closing_brace_without_stopping() {
+    let functions = asm_functions(&line_table_asm(DebugMode::On));
+    let skip = asm_function(&functions, "lo_method_4_Calc_4_skip");
+    assert_eq!(return_mark(skip), ".loc 1 24 0 is_stmt 0", "{skip:#?}");
+    // nest's closing brace shares line 30 with `n = (n - 2);`, inside the outer
+    // loop. The return is laid out first (in the loop's exit block), but line
+    // 30's stopping point stays on the assignment, which runs on every pass.
+    let nest = asm_function(&functions, "lo_method_4_Calc_4_nest");
+    assert_eq!(return_mark(nest), ".loc 1 30 0 is_stmt 0", "{nest:#?}");
+    let line_30 = nest
+        .iter()
+        .position(|l| l == ".loc 1 30 0 is_stmt 1")
+        .unwrap();
+    let ret = nest.iter().position(|l| l == "ret").unwrap();
+    assert!(line_30 > ret, "{nest:#?}");
+    // pick's empty `then` branch jumps straight to the block holding only the
+    // hidden return: that jump also names the closing brace, line 38.
+    let pick = asm_function(&functions, "lo_method_4_Calc_4_pick");
+    let into_return = pick
+        .windows(2)
+        .any(|pair| pair[0] == ".loc 1 38 0 is_stmt 0" && pair[1].starts_with("jmp "));
+    assert!(into_return, "{pick:#?}");
+}
+
+#[test]
+fn debug_build_keeps_a_break_jump_that_would_fall_through() {
+    let functions = asm_functions(&line_table_asm(DebugMode::On));
+    // skip's `break` jumps to the loop exit, the next block: the jump stays so
+    // line 22 has code to stop on.
+    let skip = asm_function(&functions, "lo_method_4_Calc_4_skip");
+    let break_mark = skip
+        .iter()
+        .position(|l| l.starts_with(".loc 1 22 "))
+        .unwrap();
+    assert!(skip[break_mark + 1].starts_with("jmp "), "{skip:#?}");
+}
+
+#[test]
+fn debug_build_marks_a_jump_that_starts_its_block() {
+    let functions = asm_functions(&line_table_asm(DebugMode::On));
+    // An unmarked jump at the top of a block would map to whatever line
+    // precedes it in the file.
+    for (name, _) in DECLARED_METHODS {
+        let lines = asm_function(&functions, name);
+        for pair in lines.windows(2) {
+            let starts_block = pair[0].starts_with(".L") && pair[0].ends_with(':');
+            assert!(
+                !(starts_block && pair[1].starts_with("jmp ")),
+                "{name}: unmarked jump after {}",
+                pair[0]
+            );
+        }
     }
 }

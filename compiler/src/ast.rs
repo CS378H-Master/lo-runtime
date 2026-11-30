@@ -82,6 +82,8 @@ pub struct BodyScope {
     pub locals: Vec<VarDecl>,
     pub stmts: Vec<Stmt>,
     pub line: u32,
+    /// The line of the closing `}`.
+    pub end_line: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]

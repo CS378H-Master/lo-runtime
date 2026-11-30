@@ -180,11 +180,13 @@ impl<'a> Parser<'a> {
             }),
         };
         let stmts = self.parse_var_decls_and_stmts(&mut ctx, StmtArity::ZeroOrMore)?;
+        let end_line = self.peek1().line;
         self.expect(TokenKind::RBrace, ErrorCode::EParsePhaseOther)?; // "}"
         let body = BodyScope {
             locals,
             stmts,
             line: body_line,
+            end_line,
         };
         Ok(ConstructorDecl {
             formals,
@@ -244,11 +246,13 @@ impl<'a> Parser<'a> {
             constructor: None,
         };
         let stmts = self.parse_var_decls_and_stmts(&mut ctx, StmtArity::OneOrMore)?;
+        let end_line = self.peek1().line;
         self.expect(TokenKind::RBrace, ErrorCode::EParsePhaseOther)?; // "}"
         let body_scope = BodyScope {
             locals,
             stmts,
             line: body_line,
+            end_line,
         };
         Ok(MethodDecl {
             return_type,
