@@ -42,7 +42,7 @@ fn lower_method(
         TypedMethodBody::UserDefined { stmts, .. } => builder.statements(stmts)?,
         TypedMethodBody::Io(op) => builder.io_wrapper(op, method.line)?,
     }
-    builder.complete(&method.return_type, method.line)
+    builder.complete(&method.return_type, method.line, method.end_line)
 }
 
 fn lower_constructor(
@@ -50,14 +50,17 @@ fn lower_constructor(
     class: &str,
     ctor: &TypedConstructor,
 ) -> Result<FunctionIr, String> {
-    let (formals, locals, line) = match ctor {
+    let (formals, locals, line, end_line) = match ctor {
         TypedConstructor::Explicit {
             formals,
             locals,
             line,
+            end_line,
             ..
-        } => (formals.as_slice(), locals.as_slice(), *line),
-        TypedConstructor::Implicit { fields } => (fields.as_slice(), &[][..], GENERATED_LINE),
+        } => (formals.as_slice(), locals.as_slice(), *line, *end_line),
+        TypedConstructor::Implicit { fields } => {
+            (fields.as_slice(), &[][..], GENERATED_LINE, GENERATED_LINE)
+        }
     };
     let symbol = ctx.symbol(&symbols::constructor(class, formals.len()))?;
     let mut builder = Builder::new(
@@ -80,7 +83,7 @@ fn lower_constructor(
             }
         }
     }
-    builder.complete(&Type::Void, line)
+    builder.complete(&Type::Void, line, end_line)
 }
 
 /// `this(...)` or `super(...)` at the start of a constructor: call the target
@@ -156,8 +159,8 @@ fn lower_startup(ctx: &mut Context<'_>) -> Result<FunctionIr, String> {
     let main_method = builder.ctx.symbol(&symbols::method("Main", "main"))?;
     let result = builder.call(main_method, vec![main], GENERATED_LINE);
     builder.runtime("lo_pop_frame", vec![], GENERATED_LINE)?;
-    builder.finish(Terminator::Return(result), Some(GENERATED_LINE));
-    builder.complete(&Type::Int, GENERATED_LINE)
+    builder.finish(Terminator::Return(result), None);
+    builder.complete(&Type::Int, GENERATED_LINE, GENERATED_LINE)
 }
 
 /// A byte count as the `i32` length the runtime takes.
@@ -186,8 +189,6 @@ struct Builder<'ctx, 'ast> {
     current: Option<BlockId>,
     bindings: HashMap<String, VirtualRegId>,
     loop_exits: Vec<BlockId>,
-    /// The line of the last statement lowered so far, for the implicit return.
-    last_statement_line: Option<u32>,
 }
 
 impl<'ctx, 'ast> Builder<'ctx, 'ast> {
@@ -210,12 +211,12 @@ impl<'ctx, 'ast> Builder<'ctx, 'ast> {
                 blocks: vec![],
                 entry: BlockId(0),
                 decl_line: line,
+                end_line: GENERATED_LINE,
             },
             blocks: vec![],
             current: None,
             bindings: HashMap::new(),
             loop_exits: vec![],
-            last_statement_line: None,
         };
         builder.current = Some(builder.block());
         if has_receiver {
@@ -249,16 +250,27 @@ impl<'ctx, 'ast> Builder<'ctx, 'ast> {
             };
             builder.emit(InstructionKind::Copy { dst: id, src }, init_line);
         }
+        if builder.ctx.debug == DebugMode::On {
+            // Under -g, the entry block is a setup block: it holds only the
+            // locals' defaults, then jumps into the body. A breakpoint on the
+            // method stops on that jump, which runs once per call, after setup.
+            let body = builder.block();
+            builder.finish(Terminator::Jump(body), None);
+            builder.current = Some(body);
+        }
         Ok(builder)
     }
 
-    fn complete(mut self, result: &Type, line: u32) -> Result<FunctionIr, String> {
+    /// Finishes building the function. If a void body reaches its end without
+    /// a `return`, this adds a hidden one. `end_line` is the line of the body's
+    /// closing `}`.
+    fn complete(mut self, result: &Type, line: u32, end_line: u32) -> Result<FunctionIr, String> {
+        self.function.end_line = end_line;
         if self.current.is_some() {
             if *result != Type::Void {
                 return Err(format!("IR line {line}: non-void method falls through"));
             }
-            let return_line = self.last_statement_line.unwrap_or(line);
-            self.finish(Terminator::Return(None), Some(return_line));
+            self.finish(Terminator::Return(None), None);
         }
         self.function.blocks = self
             .blocks
@@ -320,7 +332,6 @@ impl<'ctx, 'ast> Builder<'ctx, 'ast> {
             if self.current.is_none() {
                 break;
             }
-            self.last_statement_line = Some(stmt.line());
             match stmt {
                 TypedStmt::Assign {
                     target,

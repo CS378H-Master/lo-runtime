@@ -76,84 +76,93 @@ struct Selector<'a> {
     lines: LineMarks,
 }
 
-/// The `-g` line table for one function, written as `.loc` marks. Each IR
-/// instruction and block terminator sets `pending` to its source line; `emit`
-/// writes the mark just before the first machine instruction that follows, so
-/// an IR instruction that emits nothing leaves no mark behind.
-///
-/// - The first mark for a line in this function is where the debugger stops
-///   for that line (`is_stmt 1`). Blocks are laid out in creation order, and a
-///   statement's own block is created before any block its expression adds,
-///   so the first mark is where the line's code begins. Later marks for the
-///   same line (code laid out further down) get `is_stmt 0`: they map
-///   addresses to the line but are never a stopping point.
-/// - The first mark in the body also carries `prologue_end`, so a breakpoint
-///   on the function stops after its setup code.
-/// - Line 0 (setup code, compiler-written functions) gets no mark.
+/// The `-g` line marks (`.loc`) for one function. A line's first mark from
+/// `mark_for` is its stopping point. Code the compiler adds (setup, jumps
+/// between blocks, the hidden return) gets a `non_stopping` mark instead:
+/// stopping points are statement boundaries only (DWARF Subset Reference §9.3).
 #[derive(Default)]
 struct LineMarks {
-    pending: Option<u32>,
-    /// The line of the last mark written, reset at every block label.
-    last: Option<u32>,
-    seen: HashSet<u32>,
-    prologue_end_written: bool,
+    current_line: Option<u32>,
+    last_marked_line: Option<u32>,
+    stopped_lines: HashSet<u32>,
+    in_setup_block: bool,
 }
 
 impl LineMarks {
     /// The mark to write before an instruction on `line`, if one is needed.
-    fn mark(&mut self, line: u32) -> Option<Item> {
-        let continues_last_mark = self.last == Some(line) && self.prologue_end_written;
-        if line == GENERATED_LINE || continues_last_mark {
-            return None;
-        }
-        self.last = Some(line);
-        let is_stmt = self.seen.insert(line);
-        let prologue_end = !std::mem::replace(&mut self.prologue_end_written, true);
-        Some(loc(line, is_stmt, prologue_end))
+    fn mark_for(&mut self, line: u32) -> Option<Item> {
+        let stopping_point = !self.stopped_lines.contains(&line);
+        let mark = self.mark(line, stopping_point, false)?;
+        self.stopped_lines.insert(line);
+        Some(mark)
     }
 
-    /// The mark at a function's first instruction: its declaration line.
-    fn entry(&mut self, line: u32) -> Item {
-        self.last = Some(line);
-        self.seen.insert(line);
-        loc(line, true, false)
+    /// A mark that maps the next instruction to `line` without making it a
+    /// stopping point, if one is needed.
+    fn non_stopping(&mut self, line: u32, prologue_end: bool) -> Option<Item> {
+        self.mark(line, false, prologue_end)
+    }
+
+    /// No mark for line 0 or for a repeat of the last mark's line.
+    fn mark(&mut self, line: u32, stopping_point: bool, prologue_end: bool) -> Option<Item> {
+        if line == GENERATED_LINE || self.last_marked_line == Some(line) {
+            return None;
+        }
+        self.last_marked_line = Some(line);
+        Some(line_mark(line, stopping_point, prologue_end))
     }
 }
 
-/// `.loc 1 LINE 0 is_stmt N [prologue_end]`: file 1, no column.
-fn loc(line: u32, is_stmt: bool, prologue_end: bool) -> Item {
+/// One line mark: `.loc 1 LINE 0 is_stmt N [prologue_end]`. The `1` is the
+/// source file's number in the `.file` list, and the `0` is the column, which
+/// LO doesn't track. `is_stmt 1` makes the instruction the line's stopping
+/// point. `prologue_end` marks where a breakpoint on the function stops.
+fn line_mark(line: u32, stopping_point: bool, prologue_end: bool) -> Item {
     let prologue_end = if prologue_end { " prologue_end" } else { "" };
     Item::Directive(format!(
         "    .loc 1 {line} 0 is_stmt {}{prologue_end}",
-        u8::from(is_stmt)
+        u8::from(stopping_point)
     ))
 }
 
 impl Selector<'_> {
     fn emit(&mut self, inst: Inst) {
-        if let Some(line) = self.lines.pending.take() {
-            self.out.extend(self.lines.mark(line));
+        if let Some(line) = self.lines.current_line {
+            self.out.extend(self.lines.mark_for(line));
         }
         self.out.push(Item::Inst(inst));
     }
 
-    /// Under `-g`, the line `emit` marks the next machine instruction with.
-    fn set_line(&mut self, line: Option<u32>) {
+    /// Under `-g`, the line of the IR instruction or block ending being
+    /// translated, which `emit` marks its machine instructions with.
+    fn set_current_line(&mut self, line: Option<u32>) {
         if self.debug == DebugMode::On {
-            self.lines.pending = line;
+            self.lines.current_line = line;
         }
     }
 
-    /// The first source line in `block`, for a mark that points into it.
-    fn first_line(&self, block: BlockId) -> u32 {
-        let block = &self.function.blocks[block.0];
-        block
-            .instructions
-            .iter()
-            .map(|instruction| instruction.line)
-            .find(|&line| line != GENERATED_LINE)
-            .or(block.terminator_line)
-            .unwrap_or(self.function.decl_line)
+    /// The first source line reached from `block`, for a mark on a jump into
+    /// it. A block with no line of its own passes the question on: one that
+    /// only jumps (such as a body that starts with a loop) to its target, one
+    /// that only returns to the closing `}`. The step limit only guards against
+    /// a cycle of empty blocks.
+    fn first_line(&self, mut block: BlockId) -> u32 {
+        for _ in 0..self.function.blocks.len() {
+            let current = &self.function.blocks[block.0];
+            let own_line = current
+                .instructions
+                .iter()
+                .map(|instruction| instruction.line)
+                .chain(current.terminator_line)
+                .find(|&line| line != GENERATED_LINE);
+            match (own_line, &current.terminator) {
+                (Some(line), _) => return line,
+                (None, Terminator::Jump(target)) => block = *target,
+                (None, Terminator::Return(_)) => return self.function.end_line,
+                (None, _) => break,
+            }
+        }
+        self.function.decl_line
     }
 
     fn label(&self, block: BlockId) -> String {
@@ -197,9 +206,11 @@ impl Selector<'_> {
                 .push(Item::Directive(format!(".globl {}", self.name)));
         }
         self.out.push(Item::Label(self.name.clone()));
-        if self.debug == DebugMode::On && self.function.decl_line != GENERATED_LINE {
-            let entry = self.lines.entry(self.function.decl_line);
-            self.out.push(entry);
+        if self.debug == DebugMode::On {
+            // Setup code is the declaration line, but `push rbp` is no place to
+            // stop (§9.3): a breakpoint there would read garbage locals.
+            let entry = self.lines.non_stopping(self.function.decl_line, false);
+            self.out.extend(entry);
         }
 
         let params = self
@@ -224,16 +235,16 @@ impl Selector<'_> {
             let id = BlockId(index);
             self.next_block = (index + 1 < self.function.blocks.len()).then(|| BlockId(index + 1));
             self.out.push(Item::Label(self.label(id)));
-            if index > 0 {
-                // Blocks are not laid out in source order: each states its line.
-                self.lines.last = None;
-            }
+            self.lines.last_marked_line = None;
+            self.lines.in_setup_block = self.debug == DebugMode::On
+                && id == self.function.entry
+                && self.function.decl_line != GENERATED_LINE;
             for instruction in &block.instructions {
-                self.set_line(Some(instruction.line));
+                self.set_current_line(Some(instruction.line));
                 self.instruction(&instruction.kind)
                     .map_err(|e| format!("line {}: {e}", instruction.line))?;
             }
-            self.set_line(block.terminator_line);
+            self.set_current_line(block.terminator_line);
             self.terminator(&block.terminator)?;
         }
         Ok(())
@@ -576,26 +587,26 @@ impl Selector<'_> {
     fn terminator(&mut self, terminator: &Terminator) -> Result<(), String> {
         match terminator {
             Terminator::Jump(target) => {
-                let falls_through = self.next_block == Some(*target);
-                let debug = self.debug == DebugMode::On;
-                if debug
-                    && !self.lines.prologue_end_written
-                    && self.function.decl_line != GENERATED_LINE
-                {
-                    // The body's first code is the jump into a loop's test, so
-                    // the test would carry `prologue_end` and a breakpoint on the
-                    // function would stop on every pass. Mark this jump instead,
-                    // which runs once; the test keeps its own stopping point.
-                    let line = self.first_line(*target);
-                    self.out.push(loc(line, false, true));
-                    self.lines.prologue_end_written = true;
-                    self.lines.pending = None;
-                    self.emit(Inst::Jmp(self.label(*target)));
-                } else if !falls_through || (debug && self.lines.pending.is_some()) {
-                    // Under -g a `break` keeps its jump even when it falls
-                    // through, so its line has code to stop on.
-                    self.emit(Inst::Jmp(self.label(*target)));
+                let has_own_line = self.lines.current_line.is_some();
+                let in_setup_block = self.lines.in_setup_block;
+                // A jump with a line of its own is a `break`: it keeps its `jmp`,
+                // so that line has code to stop on.
+                if self.next_block == Some(*target) && !has_own_line && !in_setup_block {
+                    return Ok(());
                 }
+                let no_mark_yet =
+                    self.debug == DebugMode::On && self.lines.last_marked_line.is_none();
+                if no_mark_yet && !has_own_line {
+                    // A jump with no mark before it in its block would map to
+                    // whatever line precedes it in the file; it takes its target's
+                    // line instead. The setup block's jump also carries
+                    // `prologue_end`: it runs once per call, after setup, whatever
+                    // the first statement is (a loop's test runs on every pass).
+                    let line = self.first_line(*target);
+                    let mark = self.lines.non_stopping(line, in_setup_block);
+                    self.out.extend(mark);
+                }
+                self.emit(Inst::Jmp(self.label(*target)));
             }
             Terminator::Branch {
                 condition,
@@ -624,6 +635,12 @@ impl Selector<'_> {
                 }
             }
             Terminator::Return(value) => {
+                if self.debug == DebugMode::On && self.lines.current_line.is_none() {
+                    // The hidden return at the end of a void body: it belongs to
+                    // the closing `}`, but is not a stopping point.
+                    let mark = self.lines.non_stopping(self.function.end_line, false);
+                    self.out.extend(mark);
+                }
                 if let Some(value) = value {
                     let acc = Self::rax(self.operand_width(*value)?);
                     let source = self.src(*value, RAX)?;
