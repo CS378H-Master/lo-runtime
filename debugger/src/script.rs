@@ -83,6 +83,8 @@ pub enum Expr {
     },
     /// `*e`, where `e` has a C pointer type.
     Deref(Box<Expr>),
+    /// Address of a memory lvalue, as in `x/1dw &count`.
+    AddressOf(Box<Expr>),
     /// `e + k` / `e - k` on a pointer (scaled by pointee size) or an int.
     Add(Box<Expr>, Box<Expr>),
     Sub(Box<Expr>, Box<Expr>),
@@ -269,6 +271,9 @@ impl<'a> ExprParser<'a> {
         }
         if self.consume('*') {
             return Ok(Expr::Deref(Box::new(self.unary(depth + 1)?)));
+        }
+        if self.consume('&') {
+            return Ok(Expr::AddressOf(Box::new(self.unary(depth + 1)?)));
         }
         if let Some(ty) = self.try_cast()? {
             return Ok(Expr::Cast {

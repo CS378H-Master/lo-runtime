@@ -258,6 +258,43 @@ fn stopped_in_main() -> Engine<MockLauncher> {
     e
 }
 
+#[test]
+fn next_stops_at_a_statement_exactly_at_the_call_return_address() {
+    let mut e = stopped_in_main();
+    let stack = RBP - 128;
+    let return_pc = 0x4066e2; // first address of line 31
+    let proc = mock_of(&mut e);
+    proc.regs.rsp = stack;
+    proc.write(stack - 8, &u64::to_le_bytes(return_pc)).unwrap();
+    proc.stops.extend([
+        MockStop {
+            reason: StopReason::SingleStep,
+            regs: Regs {
+                rip: 0x500000,
+                rsp: stack - 8,
+                rbp: RBP,
+                ..Regs::default()
+            },
+        },
+        MockStop {
+            reason: StopReason::SoftwareBreak,
+            regs: Regs {
+                rip: return_pc + 1,
+                rsp: stack,
+                rbp: RBP,
+                ..Regs::default()
+            },
+        },
+    ]);
+    assert_eq!(
+        e.execute(&Command::Next).unwrap(),
+        vec![Event::Stopped {
+            file: "metadata.lo".into(),
+            line: 31,
+        }]
+    );
+}
+
 fn print(e: &mut Engine<MockLauncher>, text: &str) -> Result<String, String> {
     let expr = crate::script::parse_expr(text).unwrap();
     let source = crate::script::SourceExpr {
@@ -281,6 +318,28 @@ fn home_of(e: &Engine<MockLauncher>, name: &str) -> Addr {
     let main = e.debug.program.subprograms_named("main").next().unwrap();
     let var = main.locals.iter().find(|v| v.name == name).unwrap();
     var.location.address(RBP + 16)
+}
+
+#[test]
+fn watchpoint_reports_the_row_at_the_pc_after_the_write() {
+    let mut e = stopped_in_main();
+    let address = home_of(&e, "ready");
+    e.execute(&Command::Watch(source("ready"))).unwrap();
+    mock_of(&mut e).write(address, &[1]).unwrap();
+    // The store finishes exactly where the next source statement begins.
+    mock_of(&mut e).regs.rip = 0x406791; // metadata.lo:32
+    assert_ne!(e.source_pos(0x406790).unwrap().line, 32);
+    assert_eq!(
+        e.watch_trap(1).unwrap().unwrap(),
+        vec![Event::WatchpointHit {
+            number: 2,
+            expr: "ready".into(),
+            file: "metadata.lo".into(),
+            line: 32,
+            old: "false".into(),
+            new: "true".into(),
+        }]
+    );
 }
 
 #[test]
@@ -419,6 +478,22 @@ fn set_var_writes_the_declared_width_only() {
 
     set_var(&mut e, "ready", "false").unwrap();
     assert_eq!(print(&mut e, "ready").as_deref(), Ok("false"));
+}
+
+#[test]
+fn address_of_reads_storage_and_preserves_pointer_scaling() {
+    let mut e = stopped_in_main();
+    let ready = home_of(&e, "ready");
+    mock_of(&mut e)
+        .write(ready, &(-17i32).to_le_bytes())
+        .unwrap();
+    assert_eq!(examine(&mut e, "&ready"), "-17");
+    assert_eq!(
+        print(&mut e, "(int*)(&ready) + 1").unwrap(),
+        format!("0x{:x}", ready + 4)
+    );
+    assert!(print(&mut e, "&7").is_err());
+    assert!(print(&mut e, "&$rax").is_err());
 }
 
 #[test]

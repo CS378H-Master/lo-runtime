@@ -181,6 +181,11 @@ impl<L: Launcher> Engine<L> {
             match self.continue_once()? {
                 StopReason::SoftwareBreak => {
                     let at = self.rewind_onto_breakpoint()?;
+                    // A user breakpoint also wins when it shares our temporary
+                    // return address, including a deeper recursive visit.
+                    if self.points.breakpoint_at(at).is_some() {
+                        return self.breakpoint_report(at).map(RunTo::Interrupted);
+                    }
                     if at == addr {
                         let rsp = running(&mut self.proc)?.regs()?.rsp;
                         if rsp_floor.is_none_or(|floor| rsp > floor) {
@@ -256,6 +261,15 @@ impl<L: Launcher> Engine<L> {
                     RunTo::Interrupted(events) => return Ok(events),
                 }
                 before = running(&mut self.proc)?.regs()?;
+                // The return address may itself begin the next statement.
+                // Check it before executing another instruction on that line.
+                if self.is_statement_start(before.rip) {
+                    let line = self.source_pos(before.rip).map(|p| p.line);
+                    let cfa = self.cfa_at(before.rip, &before)?;
+                    if line != start_line || cfa != start_cfa {
+                        return self.step_report(before.rip);
+                    }
+                }
                 continue;
             }
 

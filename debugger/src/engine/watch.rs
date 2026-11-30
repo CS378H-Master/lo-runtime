@@ -12,8 +12,8 @@
 //! - A trap (the process layer has already decoded and cleared dr6) is
 //!   reported only when the rendered value changed, as gdb suppresses
 //!   same-value writes; otherwise execution goes on silently.
-//! - FILE:L is the write site: the trap is taken after the writing
-//!   instruction, so look up `pc - 1`. A write inside the runtime (the GC
+//! - FILE:L is the stopped PC: the trap is taken after the writing
+//!   instruction, so use the row at or before `pc`. A write inside the runtime (the GC
 //!   write barrier for reference fields) reports the nearest LO frame's
 //!   line, the call that made it (Decision 15, option (a)).
 
@@ -269,7 +269,7 @@ impl<L: Launcher> Engine<L> {
             return Ok(None);
         }
 
-        let pos = self.write_site()?;
+        let pos = self.watch_position()?;
         Ok(Some(
             changed
                 .into_iter()
@@ -285,16 +285,16 @@ impl<L: Launcher> Engine<L> {
         ))
     }
 
-    /// The line of the instruction that wrote: `pc - 1` in LO code, else the
+    /// The line at the stopped PC in LO code, else the
     /// nearest LO frame (the runtime call that did the write).
-    fn write_site(&mut self) -> Result<super::SourcePos> {
+    fn watch_position(&mut self) -> Result<super::SourcePos> {
         let pc = running(&mut self.proc)?.regs()?.rip;
         let in_lo = self
             .debug
             .program
-            .subprogram_containing(pc - 1)
+            .subprogram_containing(pc)
             .is_some_and(|s| !s.external);
-        match (in_lo, self.source_pos(pc - 1)) {
+        match (in_lo, self.source_pos(pc)) {
             (true, Some(pos)) => Ok(pos),
             _ => self.nearest_lo_position(),
         }

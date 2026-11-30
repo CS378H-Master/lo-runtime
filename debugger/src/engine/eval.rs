@@ -138,6 +138,44 @@ impl<L: Launcher> Engine<L> {
                     Place::Value(truncate(v, c_size(*ty)))
                 }
             }
+            Expr::AddressOf(inner) => {
+                let (addr, ty) = match self.eval_in(frame, inner)? {
+                    Place::Typed { addr, ty } => {
+                        // Address expressions use C storage widths; references
+                        // occupy one machine word, bool one byte, and int four.
+                        let base = match self.debug.program.types[ty] {
+                            Type::Int => CBase::Int,
+                            Type::Bool => CBase::Char,
+                            Type::Pointer { .. } => CBase::Long,
+                            Type::Class(_) => {
+                                return Err(Error::Eval(
+                                    "Cannot take the address of a class type.".into(),
+                                ))
+                            }
+                        };
+                        (
+                            addr,
+                            CType {
+                                base,
+                                pointer_depth: 1,
+                            },
+                        )
+                    }
+                    Place::Raw { addr, mut ty } => {
+                        ty.pointer_depth = ty
+                            .pointer_depth
+                            .checked_add(1)
+                            .ok_or_else(|| Error::Eval("Too many pointer indirections.".into()))?;
+                        (addr, ty)
+                    }
+                    _ => {
+                        return Err(Error::Eval(
+                            "Cannot take the address of a value without a memory location.".into(),
+                        ))
+                    }
+                };
+                Place::Pointer { value: addr, ty }
+            }
             Expr::Deref(inner) => match self.eval_in(frame, inner)? {
                 Place::Pointer { value, ty } => Place::Raw {
                     addr: value,

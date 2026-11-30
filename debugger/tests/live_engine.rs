@@ -276,11 +276,11 @@ Debuggee exited with code 7
 }
 
 #[test]
-fn watchpoints_report_changes_at_the_write_site() {
+fn watchpoints_report_changes_at_the_stopped_pc() {
     // count is inherited and written in Base() (line 4, reached by super());
     // label is a reference field, so its write happens inside the runtime's
     // write barrier and is reported at the calling line. `ready` is written
-    // by the very instruction the line-30 breakpoint sits on.
+    // by the instruction at line 30, which ends at the row for line 31.
     let script = "\
 break Child.Child
 run
@@ -318,7 +318,7 @@ New value = \"debug\"
 Breakpoint 5 at metadata.lo:30 (main)
 Hit breakpoint 5: metadata.lo:30
 Hardware watchpoint 6: ready
-Hit watchpoint 6: ready at metadata.lo:30
+Hit watchpoint 6: ready at metadata.lo:31
 Old value = false
 New value = true
 Debuggee exited with code 7
