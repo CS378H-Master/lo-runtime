@@ -145,6 +145,8 @@ pub struct FunctionIr {
     pub register_names: Vec<Option<String>>,
     // Frame construction initializes these slots to null.
     pub root_slots: u32,
+    /// Under -g, named references live directly in these GC root slots.
+    pub debug_root_homes: std::collections::HashMap<VirtualRegId, u32>,
     pub blocks: Vec<BasicBlock>,
     pub entry: BlockId,
     /// The line the method or constructor is declared on; `GENERATED_LINE` for

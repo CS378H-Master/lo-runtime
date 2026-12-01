@@ -90,10 +90,12 @@ fn debug_locations_use_actual_frame_homes_after_gc_and_allocation() {
         let frame = Frame::new(body, allocated).unwrap();
         for variable in &function.variables {
             let location = allocated.register_locations[&variable.register];
-            let PhysicalLocation::Spill(slot) = location else {
-                panic!("no home")
+            let home = match location {
+                PhysicalLocation::Spill(slot) => frame.spill(slot),
+                PhysicalLocation::Root(slot) => frame.root(slot),
+                _ => panic!("no home"),
             };
-            let super::x86::Mem::Base { disp, .. } = frame.spill(slot) else {
+            let super::x86::Mem::Base { disp, .. } = home else {
                 panic!("not rbp-relative")
             };
             let offset = frame.debug_home_offset(location).unwrap();

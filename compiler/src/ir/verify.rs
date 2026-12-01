@@ -189,6 +189,20 @@ impl ProgramIr {
         for &ty in &function.register_types {
             self.validate_type(ty)?;
         }
+        if !function.debug_root_homes.is_empty() && !function.has_calls() {
+            return Err("debug root homes require a shadow frame".into());
+        }
+        let mut home_slots = HashSet::new();
+        for (&register, &slot) in &function.debug_root_homes {
+            self.expect_type(value_type(function, register)?, IrType::Ref)?;
+            if function.register_names[register.0].is_none() {
+                return Err("debug root home requires a named reference".into());
+            }
+            verify_root_slot(function, slot)?;
+            if !home_slots.insert(slot) {
+                return Err("debug root homes must use distinct slots".into());
+            }
+        }
         let signature = self.function_signature(function.symbol)?;
         if function.entry.0 >= function.blocks.len() {
             return Err("invalid entry block".into());
@@ -361,10 +375,16 @@ impl ProgramIr {
             }
             InstructionKind::RootStore { slot, value } => {
                 verify_root_slot(function, *slot)?;
+                if function.debug_root_homes.values().any(|home| home == slot) {
+                    return Err("explicit root traffic cannot access a debug home".into());
+                }
                 self.expect_type(operand_type(*value)?, IrType::Ref)
             }
             InstructionKind::RootLoad { dst, slot } => {
                 verify_root_slot(function, *slot)?;
+                if function.debug_root_homes.values().any(|home| home == slot) {
+                    return Err("explicit root traffic cannot access a debug home".into());
+                }
                 self.expect_type(value_type(function, *dst)?, IrType::Ref)
             }
             InstructionKind::Call { dst, target, args } => {

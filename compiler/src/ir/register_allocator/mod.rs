@@ -2,7 +2,7 @@
 //! sorted by start; Poletto and Sarkar, 1999) for the System V AMD64 ABI.
 //!
 //! Input: the rooted, checked IR and `TargetConstraints::system_v()`. Output: one
-//! location (register or spill slot) per virtual register, per function.
+//! location (register, spill slot, or debug root home) per virtual register.
 //!
 //! 1. `ir::liveness`: liveness across the control-flow graph, and which values
 //!    are live across each call.
@@ -15,7 +15,8 @@
 //! 4. target.rs: the register pool and the callee-saved set.
 //!
 //! Under `-g`, named values (`this`, formals, locals) first get stack slots of
-//! their own and are left out of the scan, so each stays at one stack address
+//! their own (root slots for references in calling functions) and are left out
+//! of the scan, so each stays at one stack address
 //! for the whole function, which is what the debug info describes.
 //!
 //! Code generation (`codegen::frame`) turns the result into spill addresses and
@@ -39,6 +40,7 @@ pub struct SpillSlotId(pub usize);
 pub enum PhysicalLocation {
     Register(PhysicalRegId),
     Spill(SpillSlotId),
+    Root(u32),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -83,8 +85,8 @@ pub fn allocate_registers(
     }
 }
 
-/// Under `-g`, spill slots `0..K` for the function's K named values, in register
-/// order; otherwise none.
+/// Under `-g`, permanent root homes for named references in calling functions,
+/// and consecutive spill slots for other named values; otherwise none.
 fn stack_homes(function: &FunctionIr, debug: DebugMode) -> HashMap<VirtualRegId, PhysicalLocation> {
     if debug == DebugMode::Off {
         return HashMap::new();
@@ -92,8 +94,18 @@ fn stack_homes(function: &FunctionIr, debug: DebugMode) -> HashMap<VirtualRegId,
     let named_registers = (0..function.register_names.len())
         .filter(|&register| function.register_names[register].is_some())
         .map(VirtualRegId);
+    let mut next_spill = 0;
     named_registers
-        .enumerate()
-        .map(|(slot, register)| (register, PhysicalLocation::Spill(SpillSlotId(slot))))
+        .map(|register| {
+            let location = match function.debug_root_homes.get(&register) {
+                Some(&slot) => PhysicalLocation::Root(slot),
+                None => {
+                    let slot = SpillSlotId(next_spill);
+                    next_spill += 1;
+                    PhysicalLocation::Spill(slot)
+                }
+            };
+            (register, location)
+        })
         .collect()
 }
