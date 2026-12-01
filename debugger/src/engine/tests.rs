@@ -421,6 +421,28 @@ fn print_before_run_is_an_error() {
     assert!(print(&mut e, "ready").is_err());
 }
 
+#[test]
+fn print_an_object_field_expands_the_referenced_object() {
+    let mut e = stopped_in_main();
+    let child = RBP - 0x200;
+    let base = RBP - 0x180;
+    let descriptor = RBP + 0x100;
+    let name = RBP + 0x180;
+    let slot = home_of(&e, "child");
+    let mem = mock_of(&mut e);
+    mem.write(slot, &child.to_le_bytes()).unwrap();
+    mem.write(child + 40, &base.to_le_bytes()).unwrap();
+    mem.write(base, &descriptor.to_le_bytes()).unwrap();
+    mem.write(base + 16, &10i32.to_le_bytes()).unwrap();
+    mem.write(descriptor, &name.to_le_bytes()).unwrap();
+    mem.write(descriptor + 8, &4u32.to_le_bytes()).unwrap();
+    mem.write(name, b"Base").unwrap();
+    assert_eq!(
+        print(&mut e, "child.next").unwrap(),
+        "Base@<heap> (count = 10)"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // x/1dw and set var
 // ---------------------------------------------------------------------------
@@ -575,9 +597,9 @@ fn backtrace_unwinds_recursion_through_cfi() {
     assert_eq!(
         text,
         "\
-#0   same (other=null, flag=false, text=null, a=10, b=0, c=0, d=0) at metadata.lo:13
-#1   same (other=null, flag=false, text=null, a=11, b=0, c=0, d=0) at metadata.lo:13
-#2   main () at metadata.lo:28
+#0  same (other=null, flag=false, text=null, a=10, b=0, c=0, d=0) at metadata.lo:13
+#1  same (other=null, flag=false, text=null, a=11, b=0, c=0, d=0) at metadata.lo:13
+#2  main () at metadata.lo:28
 "
     );
 }

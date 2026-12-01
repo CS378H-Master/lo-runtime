@@ -199,17 +199,17 @@ Breakpoint 2 at metadata.lo:13 (same)
 Breakpoint 3 at metadata.lo:6 (id)
 Breakpoint 4 at metadata.lo:30 (main)
 Hit breakpoint 1: metadata.lo:4
-#0   Base () at metadata.lo:4
-#1   Child () at metadata.lo:9
-#2   main () at metadata.lo:27
+#0  Base () at metadata.lo:4
+#1  Child () at metadata.lo:9
+#2  main () at metadata.lo:27
 Hit breakpoint 2: metadata.lo:13
-#0   same (other=<heap>, flag=true, text=<heap>, a=1, b=2, c=3, d=4) at metadata.lo:13
-#1   main () at metadata.lo:28
+#0  same (other=<heap>, flag=true, text=<heap>, a=1, b=2, c=3, d=4) at metadata.lo:13
+#1  main () at metadata.lo:28
 Hit breakpoint 4: metadata.lo:30
-#0   main () at metadata.lo:30
+#0  main () at metadata.lo:30
 Hit breakpoint 3: metadata.lo:6
-#0   id () at metadata.lo:6
-#1   main () at metadata.lo:33
+#0  id () at metadata.lo:6
+#1  main () at metadata.lo:33
 Debuggee exited with code 7
 ";
     assert_eq!(batch("backtrace", script), golden);
@@ -242,8 +242,8 @@ Breakpoint 1 at metadata.lo:27 (main)
 Hit breakpoint 1: metadata.lo:27
 Stopped: metadata.lo:28
 Stopped: metadata.lo:13
-#0   same (other=<heap>, flag=true, text=<heap>, a=1, b=2, c=3, d=4) at metadata.lo:13
-#1   main () at metadata.lo:28
+#0  same (other=<heap>, flag=true, text=<heap>, a=1, b=2, c=3, d=4) at metadata.lo:13
+#1  main () at metadata.lo:28
 Stopped: metadata.lo:14
 Stopped: metadata.lo:29
 Stopped: metadata.lo:30

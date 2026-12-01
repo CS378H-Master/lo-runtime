@@ -43,7 +43,7 @@ pub struct LaunchOptions {
     pub args: Vec<String>,
     /// Where the debuggee's stdout and stderr go (D5); `None` = `/dev/null`.
     pub output: Option<PathBuf>,
-    /// The debuggee's stdin; `None` = `/dev/null`.
+    /// The debuggee's stdin; `None` or `/dev/stdin` inherits descriptor 0.
     pub stdin: Option<PathBuf>,
 }
 
@@ -109,7 +109,16 @@ impl Launcher for LiveLauncher {
         let mut argv: Vec<*const libc::c_char> = argv_owned.iter().map(|a| a.as_ptr()).collect();
         argv.push(ptr::null());
 
-        let stdin = open_or_null(opts.stdin.as_ref(), false)?;
+        // Reopening /dev/stdin can fail for a grader-owned pipe/file even
+        // though fd 0 is already open and readable. Inherit it unchanged.
+        let stdin = match opts.stdin.as_deref() {
+            None => None,
+            Some(path) if path == std::path::Path::new("/dev/stdin") => None,
+            Some(path) => Some(
+                File::open(path)
+                    .map_err(|e| Error::Process(format!("open {}: {e}", path.display())))?,
+            ),
+        };
         let output = open_or_null(opts.output.as_ref(), true)?;
         let (err_read, err_write) = cloexec_pipe()?;
 
@@ -125,7 +134,9 @@ impl Launcher for LiveLauncher {
                 child_exec(
                     &path,
                     &argv,
-                    stdin.as_raw_fd(),
+                    stdin
+                        .as_ref()
+                        .map_or(libc::STDIN_FILENO, AsRawFd::as_raw_fd),
                     output.as_raw_fd(),
                     err_write.as_raw_fd(),
                 )

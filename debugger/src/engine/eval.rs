@@ -292,7 +292,9 @@ impl<L: Launcher> Engine<L> {
     pub(super) fn print(&mut self, expr: &SourceExpr) -> Result<Vec<Event>> {
         let frame = self.frame0()?;
         let place = self.eval_in(&frame, &expr.expr)?;
-        let value = self.render(&frame, &place, render_mode(&expr.expr))?;
+        // A directly inspected object expands one level even when the
+        // expression is a field. Only references inside its field list are shallow.
+        let value = self.render(&frame, &place, RenderMode::Full)?;
         Ok(vec![Event::Value {
             expr: expr.text.clone(),
             value,
@@ -400,9 +402,8 @@ fn read_c(mem: &mut dyn Memory, addr: Addr, ty: CType) -> Result<i64> {
     })
 }
 
-/// How `print` / `watch` render an expression's value: a field access
-/// shows a reference without its fields (spec: "a reference held in a
-/// field"), anything else in full.
+/// Watchpoint old/new rendering. Direct `print` inspections always expand
+/// the selected object; field watches retain their shallow reference display.
 pub(super) fn render_mode(expr: &Expr) -> RenderMode {
     match expr {
         Expr::Field { .. } => RenderMode::Field,

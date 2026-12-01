@@ -220,6 +220,41 @@ fn exec_failure_is_an_error() {
 }
 
 #[test]
+fn stdin_is_inherited_without_reopening_it() {
+    const CHILD: &str = "LO_TEST_INHERITED_STDIN";
+    if let Some(mode) = std::env::var_os(CHILD) {
+        let input = (mode == "explicit").then(|| PathBuf::from("/dev/stdin"));
+        let mut p = launch_with("/bin/sh", &["-c", "read n; exit \"$n\""], None, input);
+        assert_eq!(run_to_end(&mut p), StopReason::Exited(21));
+        return;
+    }
+    for mode in ["default", "explicit"] {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "stdin_is_inherited_without_reopening_it",
+                "--nocapture",
+            ])
+            .env(CHILD, mode)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"21\n").unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
 fn signal_is_reported_then_delivered() {
     let mut p = sh("kill -SEGV $$");
     assert_eq!(run_to_end(&mut p), StopReason::Signal(libc::SIGSEGV));
