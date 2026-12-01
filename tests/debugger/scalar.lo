@@ -1,0 +1,9 @@
+class Main () {
+    int main() {
+        int count;
+        bool ready;
+        count = (0 - 7);
+        ready = true;
+        return (count + 12);
+    }
+}

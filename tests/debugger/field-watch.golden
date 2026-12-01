@@ -1,0 +1,11 @@
+Breakpoint 1 at field-watch.lo:8 (update)
+Hit breakpoint 1: field-watch.lo:8
+Hardware watchpoint 2: this.count
+Hardware watchpoint 3: this.link
+Hit watchpoint 2: this.count at field-watch.lo:8
+Old value = 0
+New value = 6
+Hit watchpoint 3: this.link at field-watch.lo:9
+Old value = null
+New value = Box@<heap>
+Debuggee exited with code 0

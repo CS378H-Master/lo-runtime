@@ -1,0 +1,5 @@
+Breakpoint 1 at abort.lo:7 (main)
+Hit breakpoint 1: abort.lo:7
+Stopped: abort.lo:7
+$rax = 0
+Debuggee exited with code 102

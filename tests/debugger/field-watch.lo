@@ -1,0 +1,21 @@
+class Box (Box link; int count;) [
+    Box() {
+        link = null;
+        count = 0;
+    }
+] {
+    void update(Box other) {
+        count = 6;
+        link = other;
+        count = 9;
+    }
+}
+class Main () {
+    int main() {
+        Box box, other;
+        box = new Box();
+        other = new Box();
+        box.update(other);
+        return 0;
+    }
+}

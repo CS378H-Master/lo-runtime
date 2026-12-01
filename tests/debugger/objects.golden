@@ -1,0 +1,7 @@
+Breakpoint 1 at objects.lo:18 (main)
+Breakpoint 2 at objects.lo:19 (main)
+Hit breakpoint 1: objects.lo:18
+item = null
+Hit breakpoint 2: objects.lo:19
+item = Child@<heap> (count = 7, enabled = true, label = "oak", link = Base@<heap>)
+Debuggee exited with code 0

@@ -1,0 +1,15 @@
+[package]
+name = "lo-debugger"
+version = "0.1.0"
+edition = "2021"
+description = "P4 source-level debugger for native LO binaries built with lo-compiler -g"
+
+[[bin]]
+name = "lo-debugger"
+path = "src/main.rs"
+
+# Parsers (ELF, DWARF 5, .eh_frame) are hand-written on purpose: code review
+# grades their honesty, and LO reference ch. 9 closes the subset. libc is the
+# only dependency, and only the Linux ptrace layer uses it.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
