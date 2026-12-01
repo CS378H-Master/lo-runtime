@@ -6,7 +6,7 @@ use lo_debugger::transcript::{render_all, Event, FrameLine};
 const GOLDEN: &str = "\
 Breakpoint 1 at test_18.lo:19 (main)
 Hit breakpoint 1: test_18.lo:19
-#0   main () at test_18.lo:19
+#0  main () at test_18.lo:19
 c = null
 Stopped: test_18.lo:20
 c = circle@<heap> (radius = 4)

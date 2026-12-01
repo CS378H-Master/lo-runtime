@@ -78,9 +78,75 @@ fn unaligned_write_round_trips() {
 }
 
 #[test]
-fn aslr_is_disabled() {
-    let rsp = || launch("/bin/true", &[]).regs().unwrap().rsp;
-    assert_eq!(rsp(), rsp());
+fn launch_survives_denied_personality() {
+    const CHILD: &str = "LO_TEST_DENY_PERSONALITY";
+    if std::env::var_os(CHILD).is_none() {
+        // Restrict only a subprocess, never the shared test runner.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "launch_survives_denied_personality",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    // Reproduce a sandbox in which personality returns
+    // EPERM, but tracing and exec are still allowed. seccomp_data.nr is first.
+    let filter = [
+        libc::sock_filter {
+            code: (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16,
+            jt: 0,
+            jf: 0,
+            k: 0,
+        },
+        libc::sock_filter {
+            code: (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16,
+            jt: 0,
+            jf: 1,
+            k: libc::SYS_personality as u32,
+        },
+        libc::sock_filter {
+            code: (libc::BPF_RET | libc::BPF_K) as u16,
+            jt: 0,
+            jf: 0,
+            k: libc::SECCOMP_RET_ERRNO | libc::EPERM as u32,
+        },
+        libc::sock_filter {
+            code: (libc::BPF_RET | libc::BPF_K) as u16,
+            jt: 0,
+            jf: 0,
+            k: libc::SECCOMP_RET_ALLOW,
+        },
+    ];
+    let program = libc::sock_fprog {
+        len: filter.len() as u16,
+        filter: filter.as_ptr().cast_mut(),
+    };
+    // SAFETY: the filter is valid for the duration of prctl, which copies it.
+    unsafe {
+        assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+        assert_eq!(
+            libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &program),
+            0
+        );
+        assert_eq!(
+            libc::personality(libc::ADDR_NO_RANDOMIZE as libc::c_ulong),
+            -1
+        );
+        assert_eq!(*libc::__errno_location(), libc::EPERM);
+    }
+    let mut process = launch("/bin/true", &[]);
+    assert_eq!(run_to_end(&mut process), StopReason::Exited(0));
 }
 
 #[test]
@@ -151,6 +217,41 @@ fn exec_failure_is_an_error() {
     .err()
     .expect("launching a missing program must fail");
     assert!(err.to_string().contains("exec"), "{err}");
+}
+
+#[test]
+fn stdin_is_inherited_without_reopening_it() {
+    const CHILD: &str = "LO_TEST_INHERITED_STDIN";
+    if let Some(mode) = std::env::var_os(CHILD) {
+        let input = (mode == "explicit").then(|| PathBuf::from("/dev/stdin"));
+        let mut p = launch_with("/bin/sh", &["-c", "read n; exit \"$n\""], None, input);
+        assert_eq!(run_to_end(&mut p), StopReason::Exited(21));
+        return;
+    }
+    for mode in ["default", "explicit"] {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "stdin_is_inherited_without_reopening_it",
+                "--nocapture",
+            ])
+            .env(CHILD, mode)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"21\n").unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 #[test]

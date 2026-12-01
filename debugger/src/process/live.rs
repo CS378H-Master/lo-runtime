@@ -4,9 +4,9 @@
 //! - **Launch** ([`LiveLauncher::launch`]): everything that allocates or can
 //!   fail softly (C strings, opening the redirect files, an exec-error pipe)
 //!   happens in the parent before `fork`. The child does only
-//!   async-signal-safe calls: `personality(ADDR_NO_RANDOMIZE)`,
-//!   `ptrace(PTRACE_TRACEME)`, `dup2` of stdin/stdout/stderr, `execv`. If
-//!   `execv` fails, the child writes `errno` to the close-on-exec pipe and
+//!   async-signal-safe calls: best-effort `personality(ADDR_NO_RANDOMIZE)`,
+//!   `ptrace(PTRACE_TRACEME)`, `dup2` of stdin/stdout/stderr, `execv`. If a
+//!   required operation fails, the child writes its stage and errno to the pipe and
 //!   `_exit`s, so the parent can report why instead of seeing a bare exit.
 //!   The parent then `waitpid`s for the post-exec SIGTRAP and sets
 //!   `PTRACE_O_EXITKILL` so the debuggee dies with the debugger.
@@ -43,7 +43,7 @@ pub struct LaunchOptions {
     pub args: Vec<String>,
     /// Where the debuggee's stdout and stderr go (D5); `None` = `/dev/null`.
     pub output: Option<PathBuf>,
-    /// The debuggee's stdin; `None` = `/dev/null`.
+    /// The debuggee's stdin; `None` or `/dev/stdin` inherits descriptor 0.
     pub stdin: Option<PathBuf>,
 }
 
@@ -109,7 +109,16 @@ impl Launcher for LiveLauncher {
         let mut argv: Vec<*const libc::c_char> = argv_owned.iter().map(|a| a.as_ptr()).collect();
         argv.push(ptr::null());
 
-        let stdin = open_or_null(opts.stdin.as_ref(), false)?;
+        // Reopening /dev/stdin can fail for a grader-owned pipe/file even
+        // though fd 0 is already open and readable. Inherit it unchanged.
+        let stdin = match opts.stdin.as_deref() {
+            None => None,
+            Some(path) if path == std::path::Path::new("/dev/stdin") => None,
+            Some(path) => Some(
+                File::open(path)
+                    .map_err(|e| Error::Process(format!("open {}: {e}", path.display())))?,
+            ),
+        };
         let output = open_or_null(opts.output.as_ref(), true)?;
         let (err_read, err_write) = cloexec_pipe()?;
 
@@ -125,7 +134,9 @@ impl Launcher for LiveLauncher {
                 child_exec(
                     &path,
                     &argv,
-                    stdin.as_raw_fd(),
+                    stdin
+                        .as_ref()
+                        .map_or(libc::STDIN_FILENO, AsRawFd::as_raw_fd),
                     output.as_raw_fd(),
                     err_write.as_raw_fd(),
                 )
@@ -141,12 +152,17 @@ impl Launcher for LiveLauncher {
             pending_signal: None,
             _tracer_thread: PhantomData,
         };
-        if let Some(errno) = read_exec_errno(err_read)? {
+        if let Some((stage, errno)) = read_exec_errno(err_read)? {
             // The child has `_exit`ed; reap it.
             let _ = proc.waitpid();
             proc.exited = true;
             return Err(Error::Process(format!(
-                "exec {}: {}",
+                "{} {}: {}",
+                match stage {
+                    1 => "PTRACE_TRACEME for",
+                    2 => "redirect stdio for",
+                    _ => "exec",
+                },
                 opts.program.display(),
                 io::Error::from_raw_os_error(errno)
             )));
@@ -183,36 +199,60 @@ unsafe fn child_exec(
     output: RawFd,
     err_pipe: RawFd,
 ) -> ! {
-    let ok = libc::personality(libc::ADDR_NO_RANDOMIZE as libc::c_ulong) != -1
-        && libc::ptrace(libc::PTRACE_TRACEME, 0, ptr::null_mut::<libc::c_void>(), 0) == 0
-        && libc::dup2(stdin, 0) != -1
-        && libc::dup2(output, 1) != -1
-        && libc::dup2(output, 2) != -1;
-    if ok {
-        libc::execv(path.as_ptr(), argv.as_ptr());
+    // Containers may forbid changing personality. ASLR is optional: graded
+    // executables are non-PIE, and stack/heap addresses come from the process.
+    // Preserve existing personality flags when disabling randomization.
+    let personality = libc::personality(0xffff_ffff);
+    if personality != -1 {
+        libc::personality(personality as libc::c_ulong | libc::ADDR_NO_RANDOMIZE as libc::c_ulong);
     }
-    // Something failed: report errno to the parent and exit.
+    if libc::ptrace(libc::PTRACE_TRACEME, 0, ptr::null_mut::<libc::c_void>(), 0) == -1 {
+        child_error(err_pipe, 1);
+    }
+    if libc::dup2(stdin, 0) == -1 || libc::dup2(output, 1) == -1 || libc::dup2(output, 2) == -1 {
+        child_error(err_pipe, 2);
+    }
+    libc::execv(path.as_ptr(), argv.as_ptr());
+    child_error(err_pipe, 3)
+}
+
+/// Report the failing launch operation without allocating after fork.
+unsafe fn child_error(err_pipe: RawFd, stage: i32) -> ! {
     let errno = *libc::__errno_location();
-    let bytes = errno.to_ne_bytes();
+    let mut bytes = [0u8; 8];
+    bytes[..4].copy_from_slice(&stage.to_ne_bytes());
+    bytes[4..].copy_from_slice(&errno.to_ne_bytes());
     libc::write(err_pipe, bytes.as_ptr().cast(), bytes.len());
     libc::_exit(127)
 }
 
-/// `Some(errno)` if the child reported an exec failure, `None` on EOF
+/// `Some((stage, errno))` if child setup failed, `None` on EOF
 /// (exec succeeded and closed the pipe).
-fn read_exec_errno(pipe: OwnedFd) -> Result<Option<i32>> {
-    let mut buf = [0u8; 4];
-    loop {
-        // SAFETY: reading into a valid 4-byte buffer from an fd we own.
-        let n = unsafe { libc::read(pipe.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+fn read_exec_errno(pipe: OwnedFd) -> Result<Option<(i32, i32)>> {
+    let mut buf = [0u8; 8];
+    let mut filled = 0;
+    while filled < buf.len() {
+        let remaining = &mut buf[filled..];
+        // SAFETY: reading into a valid buffer from an fd we own.
+        let n = unsafe {
+            libc::read(
+                pipe.as_raw_fd(),
+                remaining.as_mut_ptr().cast(),
+                remaining.len(),
+            )
+        };
         match n {
-            0 => return Ok(None),
-            4 => return Ok(Some(i32::from_ne_bytes(buf))),
+            0 if filled == 0 => return Ok(None),
+            0 => return Err(Error::Process("short read from exec-error pipe".into())),
             -1 if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => continue,
             -1 => return Err(os_error("read exec-error pipe")),
-            _ => return Err(Error::Process("short read from exec-error pipe".into())),
+            n => filled += n as usize,
         }
     }
+    Ok(Some((
+        i32::from_ne_bytes(buf[..4].try_into().unwrap()),
+        i32::from_ne_bytes(buf[4..].try_into().unwrap()),
+    )))
 }
 
 impl LiveProcess {

@@ -35,6 +35,9 @@ pub enum RenderMode {
     Full,
     /// Backtrace ARGS.
     Arg,
+    /// Shallow reference display for field watches. Direct `print a.f`
+    /// uses Full; references within an object's field list stay shallow.
+    Field,
 }
 
 #[derive(Clone, Copy)]
@@ -56,6 +59,7 @@ pub fn render_at(
     let context = match mode {
         RenderMode::Full => ValueContext::Inspection,
         RenderMode::Arg => ValueContext::Argument,
+        RenderMode::Field => ValueContext::ObjectField,
     };
     render_value(mem, program, ty, addr, context)
 }
@@ -151,7 +155,11 @@ fn render_object(mem: &mut dyn Memory, program: &Program, obj: Addr, name: &str)
         )?;
         fields.push(format!("{} = {value}", member.name));
     }
-    Ok(format!("{name}@<heap> ({})", fields.join(", ")))
+    if fields.is_empty() {
+        Ok(format!("{name}@<heap>"))
+    } else {
+        Ok(format!("{name}@<heap> ({})", fields.join(", ")))
+    }
 }
 
 fn at(address: Addr, offset: u64) -> Result<Addr> {
@@ -280,6 +288,15 @@ mod tests {
             "null"
         );
         assert_eq!(render_register(u64::MAX), "-1");
+        let mut empty_class_program = program;
+        if let Type::Class(child) = &mut empty_class_program.types[4] {
+            child.parent = None;
+            child.members.clear();
+        }
+        assert_eq!(
+            render_at(&mut mem, &empty_class_program, 2, 0x10, RenderMode::Full).unwrap(),
+            "Child@<heap>"
+        );
     }
 
     fn put(mem: &mut MockProcess, addr: Addr, bytes: &[u8]) {

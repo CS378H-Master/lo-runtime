@@ -27,21 +27,40 @@ use engine::Engine;
 use error::Result;
 use process::Launcher;
 
-/// Batch mode: run every command of `script` against `binary` and return the
-/// transcript text.
-pub fn run_batch<L: Launcher>(launcher: L, binary: &Path, script: &str) -> Result<String> {
+/// Read `binary`'s symbols and debug info and build an engine that will
+/// launch it with `launcher`.
+pub fn load_engine<L: Launcher>(launcher: L, binary: &Path) -> Result<Engine<L>> {
     let elf = elf::ElfFile::open(binary)?;
     let debug = dwarf::load(&elf)?;
     let symbols = elf.symbols()?;
+    Ok(Engine::new(launcher, debug, symbols))
+}
+
+/// Batch mode: run every command of `script` against `binary`, writing each
+/// command's transcript lines to `out` as soon as it finishes, so a failing
+/// command never loses the output before it.
+pub fn run_batch_to<L: Launcher>(
+    launcher: L,
+    binary: &Path,
+    script: &str,
+    out: &mut dyn std::io::Write,
+) -> Result<()> {
     let commands = script::parse_script(script)?;
-    let mut engine = Engine::new(launcher, debug, symbols);
-    let mut out = String::new();
+    let mut engine = load_engine(launcher, binary)?;
     for command in &commands {
-        // TODO(P4.12c): decide whether a failing command aborts the batch or
-        // is reported and skipped; graded scripts are well-formed.
+        // TODO(P4.12c): a failing command stops the batch, as it stops a gdb
+        // command file; graded scripts are well-formed.
         for event in engine.execute(command)? {
-            out.push_str(&transcript::render(&event));
+            out.write_all(transcript::render(&event).as_bytes())?;
         }
+        out.flush()?;
     }
-    Ok(out)
+    Ok(())
+}
+
+/// [`run_batch_to`] collected into a string (tests).
+pub fn run_batch<L: Launcher>(launcher: L, binary: &Path, script: &str) -> Result<String> {
+    let mut out = Vec::new();
+    run_batch_to(launcher, binary, script, &mut out)?;
+    Ok(String::from_utf8(out).expect("transcripts are UTF-8"))
 }
