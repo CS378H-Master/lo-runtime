@@ -41,9 +41,9 @@
 We built \code{lo-debugger}, a source-level debugger for native LO programs, in Rust. Under \code{-g}, our compiler keeps named values where a debugger can find them and emits a line table, call-frame information, and \code{.debug\_info}. The debugger parses that metadata, runs the program under ptrace on Linux x86-64, and answers gdb-style commands (\code{break}, \code{run}, \code{continue}, \code{step}, \code{next}, \code{stepi}, \code{backtrace}, \code{print}, \code{info locals}, \code{x/1dw}, \code{set var}, \code{watch}), either from a batch script whose transcript must match the golden byte for byte or from an interactive prompt. Sections~\ref{sec:process}--\ref{sec:dr7} cover the four designs the handout asks for.
 
 \section{Architecture and Ownership}
-The engine turns one \code{Command} into zero or more \code{Event}s and never touches ptrace or stdout itself, so batch mode and the interactive prompt drive the same engine.
+The engine turns one \code{Command} into zero or more \code{Event}s and never touches ptrace or stdout itself. Batch mode and the interactive prompt use the same command parser and engine.
 
-We split P4 into two lanes of two. The \emph{compiler lane} (Jay, Neha) made the binary describe itself; the \emph{debugger lane} (Sarthak, Rahik) read that description and drove the program. The lanes met at the course's DWARF subset, so the compiler side was checked against \code{llvm-dwarfdump} while the debugger was still being written. Inside the debugger, the parser and engine halves met only at the types in \code{model.rs}, \code{script.rs}, and \code{transcript.rs}; changing those took agreement from both owners, so every part could be built in parallel from the first day.
+We split P4 into two lanes of two. The \emph{compiler lane} (Jay, Neha) made the binary describe itself; the \emph{debugger lane} (Sarthak, Rahik) read that description and drove the program. The lanes met at the course's DWARF subset, so the compiler side was checked against \code{llvm-dwarfdump} while the debugger was still being written. Inside the debugger, shared types in \code{model.rs}, \code{script.rs}, and \code{transcript.rs} let both halves work in parallel. The engine calls \code{value.rs} to render values before emitting events, which \code{transcript.rs} formats.
 
 \begin{center}
 \begin{tikzpicture}[font=\scriptsize,
@@ -55,18 +55,18 @@ We split P4 into two lanes of two. The \emph{compiler lane} (Jay, Neha) made the
 \node[box] (src) at (0,0) {\textbf{LO program}\\ \code{prog.lo}};
 \node[box] (cc) at (5.4,0) {\textbf{lo-compiler -g}\\ \owner{jay}\,lines, CFI, var homes\\ \owner{neha}\,\code{.debug\_info}, root homes};
 \node[box] (bin) at (10.8,0) {\textbf{Native binary}\\ DWARF 5 + \code{.eh\_frame}};
-\node[box] (in) at (0,-1.25) {\textbf{Command input}\\ \owner{sarthak}\,\code{script.rs} (batch)\\ \owner{rahik}\,\code{repl.rs}, CLI};
-\node[own=rahik] (eng) at (5.4,-1.25) {\textbf{Engine}\\ breakpoints, step, unwind,\\ eval, watch};
-\node[own=sarthak] (par) at (10.8,-1.25) {\textbf{Parsers}\\ \code{elf.rs}, \code{dwarf/}\\ decode into \code{model.rs}};
-\node[own=sarthak] (out) at (0,-2.5) {\textbf{Transcript and values}\\ \code{transcript.rs}, \code{value.rs}};
+\node[box] (in) at (0,-1.25) {\textbf{Command input}\\ \owner{sarthak}\,\code{script.rs} (shared)\\ \owner{rahik}\,\code{repl.rs}, CLI};
+\node[own=rahik] (eng) at (5.4,-1.25) {\textbf{Engine}\\ breakpoints, step, unwind,\\ eval, watch \quad \owner{sarthak}\,\code{value.rs}};
+\node[own=sarthak] (par) at (10.8,-1.25) {\textbf{Parsers}\\ \code{elf.rs}, \code{dwarf/}\\ ELF and DWARF readers};
+\node[own=sarthak] (out) at (0,-2.5) {\textbf{Transcript output}\\ \code{transcript.rs}};
 \node[own=rahik] (proc) at (5.4,-2.5) {\textbf{Process interface}\\ \code{Process}, \code{Memory}, \code{Launcher}};
 \node[own=rahik] (live) at (5.4,-3.7) {\textbf{ptrace backend}\\ \code{live.rs}, Linux x86-64};
 \draw[arr] (src) -- (cc);
 \draw[arr] (cc) -- (bin);
 \draw[arr] (bin) -- (par);
-\draw[arr] (par) -- node[lbl, above] {\code{DebugData}} (eng);
+\draw[arr] (par) -- node[lbl, above, align=center, inner sep=1pt] {\code{DebugData}\\+ ELF symbols} (eng);
 \draw[arr] (in) -- node[lbl, above] {\code{Command}} (eng);
-\draw[arr] ($(eng.south west)+(0.3,0)$) |- node[lbl, pos=0.75, above] {\code{Event}} ($(out.north)+(0,0.2)$) -- (out.north);
+\draw[arr] ($(eng.south west)+(0.3,0)$) |- node[lbl, pos=0.62, above] {\code{Event}} ($(out.north)+(0,0.2)$) -- (out.north);
 \draw[arr] (eng) -- (proc);
 \draw[arr] (proc) -- (live);
 \node[anchor=west] at (9.3,-2.95) {\owner{rahik}\,Rahik Sikder};
@@ -107,13 +107,13 @@ The engine never calls ptrace. It reaches the debuggee only through three traits
 \textbf{The ptrace backend.} \code{LiveProcess} moves memory a word at a time with \code{PEEKDATA}/\code{POKEDATA}, which can write read-only text, so that is how \code{int3} is planted; debug registers go through \code{POKEUSER} at \code{u\_debugreg}. At launch the child makes only async-signal-safe calls (\code{personality}, \code{PTRACE\_TRACEME}, \code{dup2}, \code{execv}) and reports a failure through a pipe, and \code{PTRACE\_O\_EXITKILL} makes the debuggee die with the debugger.
 
 \section{\texttt{.debug\_line} and \texttt{.debug\_info} Data Structures}
-The parsers decode each DWARF section straight into plain Rust types in \code{model.rs}, the only contract between the parser code and the engine. No raw DIE offsets, forms, or opcodes get past the parser, and anything outside the course's DWARF subset is rejected as \code{Unsupported} rather than guessed at. \code{dwarf::load} returns one \code{DebugData \{ program, lines, cfi \}}.
+\code{dwarf::load} selects the LO compilation unit and can skip unrelated units. It reads the line table at the unit's recorded offset and returns \code{DebugData \{ program, lines, cfi \}} with decoded \code{Program} and \code{LineTable} values from \code{model.rs}. \code{Cfi} retains CIE and FDE instruction bytes and interprets them on demand to produce an \code{UnwindRow}.
 
 \textbf{\code{LineTable}.} It holds the DWARF 5 file table and \code{rows: Vec<LineRow>} in address order; each row has an \code{address}, \code{file}, and \code{line} plus the \code{is\_stmt}, \code{prologue\_end}, and \code{end\_sequence} flags. We keep the rows exactly as the line program emits them and build no line-to-address map, so every question is a scan. \code{row\_at(pc)} answers ``where am I?'' with the row starting exactly at pc, skipping \code{end\_sequence} rows; \code{break FILE:L} uses the \code{is\_stmt} rows for line $L$; \code{break FN} uses the \code{prologue\_end} row in the function's range. One LO program is a single compile unit of at most a few thousand rows, so a scan costs nothing we can measure, and the table stays easy to check row for row against \code{llvm-dwarfdump}.
 
 \textbf{\code{Program}.} It holds the CU's file name, every \code{Subprogram}, a table of types, and the globals \code{in}, \code{out}, and \code{err}. A \code{Subprogram} has its name, \code{[low\_pc, high\_pc)}, declaration line, and parameters and locals in source order, with \code{this} marked artificial. Each \code{Variable} has a type and a \code{Location}: \code{FrameOffset(off)} for \code{DW\_OP\_fbreg}, resolved as CFA + off, or \code{Static(addr)} for \code{DW\_OP\_addr}. A \code{Type} is \code{Int} (4 bytes), \code{Bool} (1), \code{Pointer \{ pointee \}}, or a \code{ClassType} with its byte size, its parent, and only its own members at absolute offsets.
 
-Types live in one \code{Vec<Type>} and refer to each other by \code{TypeId}, so a class can point to itself without reference cycles. A \code{Location} resolves only given its frame's CFA, which the unwinder computes from \code{.eh\_frame}. The renderer finds an object's dynamic class with \code{class\_named}, from the name in its class descriptor, then walks \code{parent} from the root down so inherited fields print first.
+Types live in one \code{Vec<Type>} and refer to each other by \code{TypeId}, so a class can refer to itself by index. A \code{FrameOffset} uses its frame's CFA, which the unwinder computes from \code{.eh\_frame}. A \code{Static} location uses its recorded address. The renderer finds an object's dynamic class with \code{class\_named}, from the name in its class descriptor, then walks \code{parent} from the root down so inherited fields print first.
 
 \section{Breakpoint Bookkeeping}
 We keep breakpoints in two tables, what the user asked for and which bytes are currently patched, and one function, \code{sync\_breakpoints}, makes the debuggee match them.
@@ -166,14 +166,14 @@ Each of our eight triples targets one way a debugger can quietly print the wrong
 \code{recursion} & The unwinder reuses one frame's registers, so every frame shows one \code{n} & Five frames deep, \code{backtrace} must show \code{n=0}, 1, 2, 3, then \code{main} \\
 \code{objects} & A value printed by its declared type: a \code{Base} variable holding a \code{Child} & \code{print item} must show \code{Child@<heap>}, inherited \code{count} first \\
 \code{local-watch} & A hit reported at the wrong line (the trap fires after the write); a deleted watch left armed & Hits report line 6; after \code{delete 2}, the program runs to exit \\
-\code{field-watch} & A reference write lands inside the GC write barrier, which has no LO line & The \code{this.link} hit reports LO line 9; both watches share one base slot \\
+\code{field-watch} & A reference write lands inside the GC write barrier, which has no LO line & The \code{this.count} and \code{this.link} hits report LO lines 8 and 9 \\
 \code{memory} & \code{set var} silently writes the wrong width or address & Exit code $18 = 8 + 10$ proves both writes reached the program \\
 \code{abort} & \code{stepi} into the runtime finds no line row; a runtime abort is misread & \code{stepi} from line 7 reports line 7; null dispatch exits 102 \\
 \bottomrule
 \end{tabularx}
 \end{center}
-\textbf{Gaps.} No triple yet reaches a moving collection under a field watch (the base-slot re-arm), a same-value write that must stay silent, \code{next} over a recursive call, or a breakpoint hit on every pass of a loop.
+\textbf{Gaps.} Remaining cases include base-slot sharing, re-arming a field watch after a moving collection, a same-value write that stays silent, \code{next} over a recursive call, and a breakpoint hit on every pass of a loop.
 
-\textbf{Limitations.} Live debugging needs Linux x86-64; Rosetta lacks hardware watchpoints and faithful ptrace, so we test in an x86-64 Lima VM and check final goldens on the course host. A failing command ends a batch run, as in gdb; death by a signal has no transcript line, since the grammar has none.
+\textbf{Limitations.} Live debugging needs Linux x86-64. Rosetta lacks hardware watchpoints and faithful ptrace. The VM checks used software watchpoints to verify values and write sites. Both watch triples still need a hardware run on the course host. A failing command ends a batch run, as in gdb; death by a signal has no transcript line, since the grammar has none.
 
 \end{document}
