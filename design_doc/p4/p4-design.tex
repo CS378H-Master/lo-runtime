@@ -149,7 +149,7 @@ $18 + 4i$ (LEN) & \code{00} / \code{11} / \code{10} & 1 / 4 / 8 bytes \\
 \end{center}
 Arming masks out only that slot's dr7 bits before setting them, so slots never disturb each other; disarming clears the same bits and zeroes dr$i$.
 
-\textbf{Field watches take two slots.} \code{watch a.f} watches the field and also \code{a}'s own 8-byte slot. If the moving collector relocates the object, it rewrites \code{a}'s root slot; that write fires the base watch, and the engine recomputes the field's address and arms its slot again. Two field watches on the same \code{a} share one base slot, which stays armed while any watch still uses it.
+\textbf{Field watches take two slots.} \code{watch a.f} watches the field and also \code{a}'s own 8-byte slot. If the moving collector relocates the object, it rewrites \code{a}'s root slot. That write fires the base watch and the engine recomputes the field's address and arms its slot again. Two field watches on the same \code{a} share one base slot.
 
 \textbf{Reporting a hit.} The engine maps each dr6 bit to the watch that owns that slot, renders the value again, and resumes silently if it did not change, as gdb does. Otherwise it prints \code{Old value}/\code{New value} at the stopped pc's line; a write from inside the runtime, such as the GC write barrier, reports the innermost LO frame's line.
 
