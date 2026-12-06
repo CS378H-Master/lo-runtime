@@ -86,7 +86,7 @@ impl DebugInfo {
             for method in &class.methods {
                 let locals = match &method.body {
                     TypedMethodBody::UserDefined { locals, .. } => locals.as_slice(),
-                    TypedMethodBody::Io(_) => &[],
+                    TypedMethodBody::Io(_) | TypedMethodBody::ReflectQuery => &[],
                 };
                 info.functions.push(DebugFunction::new(
                     ir,

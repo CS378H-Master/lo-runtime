@@ -28,6 +28,21 @@ pub const FUNCTIONS: &[RuntimeFunction] = &[
 ];
 
 const REFLECTION_FUNCTIONS: &[RuntimeFunction] = &[
+    RuntimeFunction::new("lo_reflect_class", &[Ptr, Ref], Some(Ptr)),
+    RuntimeFunction::new("lo_reflect_class_name", &[Ptr], Some(Ref)),
+    RuntimeFunction::new("lo_reflect_parent_name", &[Ptr], Some(Ref)),
+    RuntimeFunction::new("lo_reflect_field_count", &[Ptr], Some(Int32)),
+    RuntimeFunction::new("lo_reflect_field_name", &[Ptr, Int32], Some(Ref)),
+    RuntimeFunction::new("lo_reflect_field_type", &[Ptr, Int32], Some(Ref)),
+    RuntimeFunction::new("lo_reflect_method_count", &[Ptr], Some(Int32)),
+    RuntimeFunction::new("lo_reflect_method_name", &[Ptr, Int32], Some(Ref)),
+    RuntimeFunction::new("lo_reflect_method_return", &[Ptr, Int32], Some(Ref)),
+    RuntimeFunction::new("lo_reflect_method_arity", &[Ptr, Int32], Some(Int32)),
+    RuntimeFunction::new(
+        "lo_reflect_method_param_type",
+        &[Ptr, Int32, Int32],
+        Some(Ref),
+    ),
     RuntimeFunction::new("lo_reflect_allocate", &[Ptr, Ref, Ptr], Some(Ref)),
     RuntimeFunction::new(
         "lo_reflect_constructor",
@@ -35,6 +50,28 @@ const REFLECTION_FUNCTIONS: &[RuntimeFunction] = &[
         Some(Ptr),
     ),
     RuntimeFunction::new("lo_reflect_method", &[Ptr, Ref, Ref, Ptr, Int32], Some(Ptr)),
+    RuntimeFunction::new(
+        "lo_reflect_getfield_int",
+        &[Ptr, Ref, Ref, Ptr],
+        Some(Int32),
+    ),
+    RuntimeFunction::new(
+        "lo_reflect_getfield_bool",
+        &[Ptr, Ref, Ref, Ptr],
+        Some(Bool),
+    ),
+    RuntimeFunction::new("lo_reflect_getfield_ref", &[Ptr, Ref, Ref, Ptr], Some(Ref)),
+    RuntimeFunction::new(
+        "lo_reflect_setfield_int",
+        &[Ptr, Ref, Ref, Ptr, Int32],
+        None,
+    ),
+    RuntimeFunction::new(
+        "lo_reflect_setfield_bool",
+        &[Ptr, Ref, Ref, Ptr, Bool],
+        None,
+    ),
+    RuntimeFunction::new("lo_reflect_setfield_ref", &[Ptr, Ref, Ref, Ptr, Ref], None),
 ];
 
 pub struct RuntimeFunction {

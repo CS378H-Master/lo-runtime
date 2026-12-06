@@ -7,7 +7,8 @@ use crate::layout::{class_layout, ClassLayout, Target};
 use crate::symbols;
 use crate::type_checker::{ClassKind, ClassTable, TypedProgram};
 
-use super::{lower_constructor, lower_method, lower_startup, reflect::lower_construct};
+use super::reflect::{lower_construct, GETFIELD_HELPERS, SETFIELD_HELPERS};
+use super::{lower_constructor, lower_method, lower_startup};
 use crate::ir::*;
 
 pub(super) struct Context<'a> {
@@ -108,6 +109,13 @@ impl<'a> Context<'a> {
                 self.ir.declare_constructor(name, ctor)?;
             }
             for method in &class.methods {
+                if matches!(
+                    method.body,
+                    crate::type_checker::TypedMethodBody::ReflectQuery
+                ) {
+                    self.ir
+                        .runtime_function(&format!("lo_reflect_{}", method.method_name))?;
+                }
                 self.ir
                     .declare_method(name, &info.effective_methods[&method.method_name].sig)?;
             }
@@ -115,6 +123,9 @@ impl<'a> Context<'a> {
                 .insert(name.clone(), class_layout(self.target, self.classes, name));
         }
         crate::ir::statics::define_static_data(&mut self.ir, self.classes, self.target)?;
+        if program.reflection.reflect {
+            self.ir.runtime_function("lo_reflect_class")?;
+        }
         if program.reflection.allocate {
             self.ir.runtime_function("lo_reflect_allocate")?;
         }
@@ -123,6 +134,16 @@ impl<'a> Context<'a> {
         }
         if program.reflection.invoke {
             self.ir.runtime_function("lo_reflect_method")?;
+        }
+        if program.reflection.getfield {
+            for helper in GETFIELD_HELPERS {
+                self.ir.runtime_function(helper)?;
+            }
+        }
+        if program.reflection.setfield {
+            for helper in SETFIELD_HELPERS {
+                self.ir.runtime_function(helper)?;
+            }
         }
         if program.reflection.any() {
             reflect_metadata::define(
