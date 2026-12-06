@@ -115,7 +115,15 @@ fn run(path: &str) -> i32 {
     };
     let mut stdin_buf = Vec::new();
     let _ = std::io::stdin().read_to_end(&mut stdin_buf);
-    let mut store = Store::new(&engine, Ctx { buf: stdin_buf, pos: 0, pending_line: None, abort_msg: None });
+    let mut store = Store::new(
+        &engine,
+        Ctx {
+            buf: stdin_buf,
+            pos: 0,
+            pending_line: None,
+            abort_msg: None,
+        },
+    );
 
     let mut linker = Linker::new(&engine);
     wire_host(&mut linker);
@@ -196,96 +204,144 @@ fn abort_exit(err: anyhow::Error, emitted: Option<Vec<u8>>) -> i32 {
 
 fn wire_host(linker: &mut Linker<Ctx>) {
     linker
-        .func_wrap("host", "host_print_int", |_c: Caller<'_, Ctx>, n: i32, to_stderr: i32| {
-            if to_stderr == 0 {
-                print!("{n}");
-            } else {
-                eprint!("{n}");
-            }
-        })
+        .func_wrap(
+            "host",
+            "host_print_int",
+            |_c: Caller<'_, Ctx>, n: i32, to_stderr: i32| {
+                if to_stderr == 0 {
+                    print!("{n}");
+                } else {
+                    eprint!("{n}");
+                }
+            },
+        )
         .unwrap();
     linker
-        .func_wrap("host", "host_print_bool", |_c: Caller<'_, Ctx>, b: i32, to_stderr: i32| {
-            let text = if b != 0 { "true" } else { "false" };
-            if to_stderr == 0 {
-                print!("{text}");
-            } else {
-                eprint!("{text}");
-            }
-        })
+        .func_wrap(
+            "host",
+            "host_print_bool",
+            |_c: Caller<'_, Ctx>, b: i32, to_stderr: i32| {
+                let text = if b != 0 { "true" } else { "false" };
+                if to_stderr == 0 {
+                    print!("{text}");
+                } else {
+                    eprint!("{text}");
+                }
+            },
+        )
         .unwrap();
     linker
-        .func_wrap("host", "host_print_bytes", |mut c: Caller<'_, Ctx>, ptr: i32, len: i32, to_stderr: i32| {
-            let m = memory(&mut c);
-            let mut buf = vec![0u8; len.max(0) as usize];
-            m.read(&c, ptr as usize, &mut buf).unwrap_or(());
-            if to_stderr == 0 {
-                let _ = std::io::stdout().write_all(&buf);
-            } else {
-                let _ = std::io::stderr().write_all(&buf);
-            }
-        })
+        .func_wrap(
+            "host",
+            "host_print_bytes",
+            |mut c: Caller<'_, Ctx>, ptr: i32, len: i32, to_stderr: i32| {
+                let m = memory(&mut c);
+                let mut buf = vec![0u8; len.max(0) as usize];
+                m.read(&c, ptr as usize, &mut buf).unwrap_or(());
+                if to_stderr == 0 {
+                    let _ = std::io::stdout().write_all(&buf);
+                } else {
+                    let _ = std::io::stderr().write_all(&buf);
+                }
+            },
+        )
         .unwrap();
     linker
-        .func_wrap("host", "host_println", |_c: Caller<'_, Ctx>, to_stderr: i32| {
-            if to_stderr == 0 {
-                println!();
-            } else {
-                eprintln!();
-            }
-        })
+        .func_wrap(
+            "host",
+            "host_println",
+            |_c: Caller<'_, Ctx>, to_stderr: i32| {
+                if to_stderr == 0 {
+                    println!();
+                } else {
+                    eprintln!();
+                }
+            },
+        )
         .unwrap();
     // §3.7 stderr-write import: the runtime uses it to emit an abort message
     // before trapping. Buffer it in `Ctx` so `abort_exit` prints it once,
     // after stdout is flushed and in the documented format.
     linker
-        .func_wrap("host", "host_write_stderr", |mut c: Caller<'_, Ctx>, ptr: i32, len: i32| {
-            let m = memory(&mut c);
-            let mut buf = vec![0u8; len.max(0) as usize];
-            m.read(&c, ptr as usize, &mut buf).unwrap_or(());
-            c.data_mut().abort_msg = Some(buf);
-        })
+        .func_wrap(
+            "host",
+            "host_write_stderr",
+            |mut c: Caller<'_, Ctx>, ptr: i32, len: i32| {
+                let m = memory(&mut c);
+                let mut buf = vec![0u8; len.max(0) as usize];
+                m.read(&c, ptr as usize, &mut buf).unwrap_or(());
+                c.data_mut().abort_msg = Some(buf);
+            },
+        )
         .unwrap();
     // Reads: token parsing lives here on WASM (io.rs delegates). A failure
     // returns a ReadAbort error, which wasmtime propagates as a guest trap.
     linker
-        .func_wrap("host", "host_read_int", |mut c: Caller<'_, Ctx>| -> Result<i32> {
-            let ctx = c.data_mut();
-            match ctx.next_token() {
-                None => Err(ReadAbort { code: 111, msg: "lo_read_int: end of input" }.into()),
-                Some(t) => t
-                    .parse::<i32>()
-                    .map_err(|_| ReadAbort { code: 110, msg: "lo_read_int: malformed token" }.into()),
-            }
-        })
+        .func_wrap(
+            "host",
+            "host_read_int",
+            |mut c: Caller<'_, Ctx>| -> Result<i32> {
+                let ctx = c.data_mut();
+                match ctx.next_token() {
+                    None => Err(ReadAbort {
+                        code: 111,
+                        msg: "lo_read_int: end of input",
+                    }
+                    .into()),
+                    Some(t) => t.parse::<i32>().map_err(|_| {
+                        ReadAbort {
+                            code: 110,
+                            msg: "lo_read_int: malformed token",
+                        }
+                        .into()
+                    }),
+                }
+            },
+        )
         .unwrap();
     linker
-        .func_wrap("host", "host_read_bool", |mut c: Caller<'_, Ctx>| -> Result<i32> {
-            let ctx = c.data_mut();
-            match ctx.next_token().as_deref() {
-                Some("true") => Ok(1),
-                Some("false") => Ok(0),
-                _ => Err(ReadAbort { code: 112, msg: "lo_read_bool: invalid token" }.into()),
-            }
-        })
+        .func_wrap(
+            "host",
+            "host_read_bool",
+            |mut c: Caller<'_, Ctx>| -> Result<i32> {
+                let ctx = c.data_mut();
+                match ctx.next_token().as_deref() {
+                    Some("true") => Ok(1),
+                    Some("false") => Ok(0),
+                    _ => Err(ReadAbort {
+                        code: 112,
+                        msg: "lo_read_bool: invalid token",
+                    }
+                    .into()),
+                }
+            },
+        )
         .unwrap();
     linker
-        .func_wrap("host", "host_read_line_len", |mut c: Caller<'_, Ctx>| -> i32 {
-            let ctx = c.data_mut();
-            let line = ctx.take_line();
-            let len = line.len() as i32;
-            ctx.pending_line = Some(line);
-            len
-        })
+        .func_wrap(
+            "host",
+            "host_read_line_len",
+            |mut c: Caller<'_, Ctx>| -> i32 {
+                let ctx = c.data_mut();
+                let line = ctx.take_line();
+                let len = line.len() as i32;
+                ctx.pending_line = Some(line);
+                len
+            },
+        )
         .unwrap();
     linker
-        .func_wrap("host", "host_read_line_into", |mut c: Caller<'_, Ctx>, ptr: i32, max: i32| -> i32 {
-            let line = c.data_mut().pending_line.take().unwrap_or_default();
-            let n = line.len().min(max.max(0) as usize);
-            let m = memory(&mut c);
-            let _ = m.write(&mut c, ptr as usize, &line[..n]);
-            n as i32
-        })
+        .func_wrap(
+            "host",
+            "host_read_line_into",
+            |mut c: Caller<'_, Ctx>, ptr: i32, max: i32| -> i32 {
+                let line = c.data_mut().pending_line.take().unwrap_or_default();
+                let n = line.len().min(max.max(0) as usize);
+                let m = memory(&mut c);
+                let _ = m.write(&mut c, ptr as usize, &line[..n]);
+                n as i32
+            },
+        )
         .unwrap();
     linker
         .func_wrap("host", "host_eof", |c: Caller<'_, Ctx>| -> i32 {
