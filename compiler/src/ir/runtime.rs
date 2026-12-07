@@ -27,6 +27,53 @@ pub const FUNCTIONS: &[RuntimeFunction] = &[
     RuntimeFunction::new("lo_abort_null_receiver", &[Ptr, Int32], None),
 ];
 
+const REFLECTION_FUNCTIONS: &[RuntimeFunction] = &[
+    RuntimeFunction::new("lo_reflect_class", &[Ptr, Ref], Some(Ptr)),
+    RuntimeFunction::new("lo_reflect_class_name", &[Ptr], Some(Ref)),
+    RuntimeFunction::new("lo_reflect_parent_name", &[Ptr], Some(Ref)),
+    RuntimeFunction::new("lo_reflect_field_count", &[Ptr], Some(Int32)),
+    RuntimeFunction::new("lo_reflect_field_name", &[Ptr, Int32], Some(Ref)),
+    RuntimeFunction::new("lo_reflect_field_type", &[Ptr, Int32], Some(Ref)),
+    RuntimeFunction::new("lo_reflect_method_count", &[Ptr], Some(Int32)),
+    RuntimeFunction::new("lo_reflect_method_name", &[Ptr, Int32], Some(Ref)),
+    RuntimeFunction::new("lo_reflect_method_return", &[Ptr, Int32], Some(Ref)),
+    RuntimeFunction::new("lo_reflect_method_arity", &[Ptr, Int32], Some(Int32)),
+    RuntimeFunction::new(
+        "lo_reflect_method_param_type",
+        &[Ptr, Int32, Int32],
+        Some(Ref),
+    ),
+    RuntimeFunction::new("lo_reflect_allocate", &[Ptr, Ref, Ptr], Some(Ref)),
+    RuntimeFunction::new(
+        "lo_reflect_constructor",
+        &[Ptr, Ref, Ptr, Ptr, Int32],
+        Some(Ptr),
+    ),
+    RuntimeFunction::new("lo_reflect_method", &[Ptr, Ref, Ref, Ptr, Int32], Some(Ptr)),
+    RuntimeFunction::new(
+        "lo_reflect_getfield_int",
+        &[Ptr, Ref, Ref, Ptr],
+        Some(Int32),
+    ),
+    RuntimeFunction::new(
+        "lo_reflect_getfield_bool",
+        &[Ptr, Ref, Ref, Ptr],
+        Some(Bool),
+    ),
+    RuntimeFunction::new("lo_reflect_getfield_ref", &[Ptr, Ref, Ref, Ptr], Some(Ref)),
+    RuntimeFunction::new(
+        "lo_reflect_setfield_int",
+        &[Ptr, Ref, Ref, Ptr, Int32],
+        None,
+    ),
+    RuntimeFunction::new(
+        "lo_reflect_setfield_bool",
+        &[Ptr, Ref, Ref, Ptr, Bool],
+        None,
+    ),
+    RuntimeFunction::new("lo_reflect_setfield_ref", &[Ptr, Ref, Ref, Ptr, Ref], None),
+];
+
 pub struct RuntimeFunction {
     pub name: &'static str,
     pub params: &'static [IrType],
@@ -47,6 +94,7 @@ impl ProgramIr {
     pub fn runtime_function(&mut self, name: &str) -> Result<SymbolId, String> {
         let function = FUNCTIONS
             .iter()
+            .chain(REFLECTION_FUNCTIONS)
             .find(|function| function.name == name)
             .ok_or_else(|| format!("{name} is not a runtime function"))?;
         self.declare_callable(name, function.params.to_vec(), function.result)
@@ -64,6 +112,7 @@ mod tests {
     #[test]
     fn runtime_functions_are_declared_once_with_their_signature() {
         let mut program = ProgramIr {
+            debug_info: None,
             symbols: vec![],
             signatures: vec![],
             functions: vec![],

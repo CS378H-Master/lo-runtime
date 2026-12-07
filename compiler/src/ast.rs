@@ -63,6 +63,7 @@ pub enum ConstructorDelegation {
 pub enum MethodBody {
     UserDefined(BodyScope),
     Io(IoOp),
+    ReflectQuery,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -82,6 +83,8 @@ pub struct BodyScope {
     pub locals: Vec<VarDecl>,
     pub stmts: Vec<Stmt>,
     pub line: u32,
+    /// The line of the closing `}`.
+    pub end_line: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -94,6 +97,29 @@ pub enum Stmt {
     Break(u32),
     Empty(u32),
     CallStmt(MethodCall),
+    /// P59: `invoke(void, e, n (, Actuals)?) ;`
+    Invoke(ReflectInvoke),
+    /// P58: checked reflective field assignment.
+    SetField(ReflectField, Expr),
+}
+
+/// Shared operands of P55 and P58; the write value belongs to the statement.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReflectField {
+    pub target: Type,
+    pub receiver: Box<Expr>,
+    pub name: Box<Expr>,
+    pub line: u32,
+}
+
+/// P56 and P59 share one shape; the type checker picks the form from `target`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReflectInvoke {
+    pub target: Type,
+    pub receiver: Box<Expr>,
+    pub name: Box<Expr>,
+    pub actuals: Vec<Expr>,
+    pub line: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -113,7 +139,21 @@ pub enum Expr {
     This(u32),
     Null(u32),
     New(String, Vec<Expr>, u32),
+    /// P54: introspect the runtime class of a user object.
+    Reflect(Box<Expr>, u32),
+    /// P55: checked reflective field read.
+    GetField(ReflectField),
+    ReflectConstruct {
+        target: Type,
+        name: Box<Expr>,
+        /// Some (including an empty list) selects a constructor by arity.
+        /// None requests constructor-free allocation.
+        actuals: Option<Vec<Expr>>,
+        line: u32,
+    },
     Call(MethodCall),
+    /// P56: `invoke(T, e, n (, Actuals)?)` with a non-void T.
+    ReflectInvoke(ReflectInvoke),
     Ternary(Box<Expr>, Box<Expr>, Box<Expr>, u32),
     Binop(Box<Expr>, Binop, Box<Expr>, u32),
     Unop(Unop, Box<Expr>, u32),

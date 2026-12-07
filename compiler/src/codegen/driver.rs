@@ -11,6 +11,7 @@
 //!                                            (LIB.a defaults to $LO_RUNTIME)
 //! Allocation: linear scan by default; `--spill-all` selects the spill-everything
 //! reference (every virtual register in a stack slot), useful for debugging.
+//! `-g` selects the debug build (P4), in any of the three modes.
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
@@ -19,7 +20,7 @@ use std::process::Command;
 use crate::ir::lower::lower_program;
 use crate::ir::register_allocator::spill_all::spill_everything_program;
 use crate::ir::register_allocator::{allocate_registers, TargetConstraints};
-use crate::ir::{gc_roots, CheckedIr};
+use crate::ir::{gc_roots, CheckedIr, DebugMode};
 use crate::layout::NATIVE;
 
 use super::emit_program;
@@ -34,30 +35,34 @@ pub enum AllocStrategy {
 }
 
 const USAGE: &str = "usage: lo-compiler (--dump-ir FILE.lo | --emit-asm FILE.lo [OUT.s] | \
-                     --native FILE.lo OUTPUT [--runtime LIB.a]) [--spill-all | --linear-scan]";
+                     --native FILE.lo OUTPUT [--runtime LIB.a]) [--spill-all | --linear-scan] [-g]";
 
 /// Lowered, rooted and verified IR: exactly what instruction selection consumes.
-pub fn build_ir(path: &OsStr) -> Result<CheckedIr, String> {
+pub fn build_ir(path: &OsStr, debug: DebugMode) -> Result<CheckedIr, String> {
     let (typed, classes) = crate::front_end(path)?;
-    let ir = lower_program(&typed, &classes, NATIVE)?;
-    let mut ir = gc_roots::insert_gc_roots(ir);
+    let ir = lower_program(&typed, &classes, NATIVE, debug)?;
+    let mut ir = gc_roots::insert_gc_roots(ir, debug);
     for function in &mut ir.functions {
-        crate::ir::remove_dead_copies(function);
+        crate::ir::remove_dead_copies(function, debug);
     }
     ir.verify()
 }
 
-pub fn dump_ir(path: &OsStr) -> Result<String, String> {
-    Ok(build_ir(path)?.program().dump())
+pub fn dump_ir(path: &OsStr, debug: DebugMode) -> Result<String, String> {
+    Ok(build_ir(path, debug)?.program().dump())
 }
 
-pub fn compile_to_asm(path: &OsStr, strategy: AllocStrategy) -> Result<String, String> {
-    let ir = build_ir(path)?;
+pub fn compile_to_asm(
+    path: &OsStr,
+    strategy: AllocStrategy,
+    debug: DebugMode,
+) -> Result<String, String> {
+    let ir = build_ir(path, debug)?;
     let allocation = match strategy {
         AllocStrategy::SpillAll => spill_everything_program(&ir),
-        AllocStrategy::LinearScan => allocate_registers(&ir, &TargetConstraints::system_v()),
+        AllocStrategy::LinearScan => allocate_registers(&ir, &TargetConstraints::system_v(), debug),
     };
-    emit_program(ir.program(), &allocation)
+    emit_program(ir.program(), &allocation, debug, Path::new(path))
 }
 
 /// A scratch directory for the intermediate `.s` and `.o`, removed on drop so the
@@ -80,16 +85,42 @@ impl Drop for ScratchDir {
 
 /// `as` then `gcc -static`, the same two steps as the grading harness. The Rust
 /// runtime's standard library needs `-lm -lpthread -ldl` after the archive.
-pub fn assemble_and_link(asm: &str, runtime_lib: &Path, output: &Path) -> Result<(), String> {
+/// Under `-g`, `as --gdwarf-5` writes the line table as DWARF 5 (DWARF Subset
+/// Reference §9.1), and `--eh-frame-hdr` keeps the index a debugger uses to find
+/// each function's call-frame information; `gcc -static` leaves it out otherwise.
+pub fn assemble_and_link(
+    asm: &str,
+    runtime_lib: &Path,
+    output: &Path,
+    debug: DebugMode,
+) -> Result<(), String> {
     let scratch = ScratchDir::new()?;
     let asm_path = scratch.0.join("program.s");
     let object_path = scratch.0.join("program.o");
     std::fs::write(&asm_path, asm).map_err(|e| format!("write {}: {e}", asm_path.display()))?;
-    run(Command::new("as")
-        .arg("-o")
-        .arg(&object_path)
-        .arg(&asm_path))?;
-    run(Command::new("gcc")
+    let mut assemble = Command::new("as");
+    if debug == DebugMode::On {
+        assemble.arg("--gdwarf-5");
+    }
+    run(assemble.arg("-o").arg(&object_path).arg(&asm_path))?;
+    // Rust's static runtime can include std's own DWARF, even in release mode.
+    // The P4 consumer expects one LO CU, not Rust's full DWARF vocabulary.
+    // Strip only a scratch copy; retain symbols and .eh_frame for linking/CFI.
+    let stripped_runtime = scratch.0.join("liblo_runtime.a");
+    let runtime_lib = if debug == DebugMode::On {
+        run(Command::new("objcopy")
+            .arg("--strip-debug")
+            .arg(runtime_lib)
+            .arg(&stripped_runtime))?;
+        stripped_runtime.as_path()
+    } else {
+        runtime_lib
+    };
+    let mut link = Command::new("gcc");
+    if debug == DebugMode::On {
+        link.arg("-Wl,--eh-frame-hdr");
+    }
+    run(link
         .arg("-static")
         .arg("-o")
         .arg(output)
@@ -122,6 +153,7 @@ pub fn cli(args: &[OsString]) -> Option<Result<String, String>> {
 
 struct Options<'a> {
     strategy: AllocStrategy,
+    debug: DebugMode,
     runtime: Option<OsString>,
     positional: Vec<&'a OsString>,
 }
@@ -129,6 +161,7 @@ struct Options<'a> {
 fn parse_options(args: &[OsString]) -> Result<Options<'_>, String> {
     let mut options = Options {
         strategy: AllocStrategy::LinearScan,
+        debug: DebugMode::Off,
         runtime: std::env::var_os("LO_RUNTIME"),
         positional: vec![],
     };
@@ -137,6 +170,7 @@ fn parse_options(args: &[OsString]) -> Result<Options<'_>, String> {
         match arg.to_str() {
             Some("--spill-all") => options.strategy = AllocStrategy::SpillAll,
             Some("--linear-scan") => options.strategy = AllocStrategy::LinearScan,
+            Some("-g") => options.debug = DebugMode::On,
             Some("--runtime") => options.runtime = Some(iter.next().ok_or(USAGE)?.clone()),
             _ => options.positional.push(arg),
         }
@@ -146,12 +180,12 @@ fn parse_options(args: &[OsString]) -> Result<Options<'_>, String> {
 
 fn run_cli(mode: &str, args: &[OsString]) -> Result<String, String> {
     let options = parse_options(args)?;
-    let strategy = options.strategy;
+    let (strategy, debug) = (options.strategy, options.debug);
     match (mode, options.positional.as_slice()) {
-        ("--dump-ir", [file]) => dump_ir(file),
-        ("--emit-asm", [file]) => compile_to_asm(file, strategy),
+        ("--dump-ir", [file]) => dump_ir(file, debug),
+        ("--emit-asm", [file]) => compile_to_asm(file, strategy, debug),
         ("--emit-asm", [file, out]) => {
-            let asm = compile_to_asm(file, strategy)?;
+            let asm = compile_to_asm(file, strategy, debug)?;
             std::fs::write(out, asm).map_err(|e| format!("write output: {e}"))?;
             Ok(String::new())
         }
@@ -159,8 +193,8 @@ fn run_cli(mode: &str, args: &[OsString]) -> Result<String, String> {
             let runtime = options
                 .runtime
                 .ok_or("--native needs --runtime LIB.a (or $LO_RUNTIME)")?;
-            let asm = compile_to_asm(file, strategy)?;
-            assemble_and_link(&asm, Path::new(&runtime), Path::new(out))?;
+            let asm = compile_to_asm(file, strategy, debug)?;
+            assemble_and_link(&asm, Path::new(&runtime), Path::new(out), debug)?;
             Ok(String::new())
         }
         _ => Err(USAGE.into()),

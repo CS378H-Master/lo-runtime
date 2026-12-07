@@ -2,10 +2,11 @@
 
 use std::collections::HashSet;
 
+use super::super::typed_ast::{TypedReflectField, TypedReflectInvoke};
 use super::super::{CastDirection, ClassKind, ClassTable, ErrorCode, TypeError, TypedExpr};
 use super::calls::{check_constructor_call, check_method_call};
-use super::{resolve_name, BodyCtx, Scope};
-use crate::ast::{Binop, Expr, Type, Unop};
+use super::{check_type_reference, resolve_name, BodyCtx, Scope};
+use crate::ast::{Binop, Expr, ReflectInvoke, Type, Unop};
 
 /// Internal comparison currency during checking only — never part of the typed AST.
 #[derive(Debug, Clone, PartialEq)]
@@ -88,7 +89,11 @@ pub(super) fn check_expr(
             })?;
             if info.kind == ClassKind::Preamble {
                 return Err(TypeError::new(
-                    ErrorCode::ETypeCheckOther,
+                    if class_name == "ReflectInfo" {
+                        ErrorCode::EReflectReservedClass
+                    } else {
+                        ErrorCode::ETypeCheckOther
+                    },
                     *line,
                     format!("'{}' cannot be instantiated directly", class_name),
                 ));
@@ -107,6 +112,87 @@ pub(super) fn check_expr(
                 actuals: typed_actuals,
                 line: *line,
             }
+        }
+
+        Expr::Reflect(receiver, line) => {
+            let receiver = check_expr(receiver, scope, ctx, table)?;
+            check_reflect_receiver(&receiver, table, *line)?;
+            let mut uses = ctx.reflection.get();
+            uses.reflect = true;
+            ctx.reflection.set(uses);
+            TypedExpr::Reflect(Box::new(receiver), *line)
+        }
+        Expr::GetField(field) => {
+            let field = check_reflect_field(field, scope, ctx, table)?;
+            let mut uses = ctx.reflection.get();
+            uses.getfield = true;
+            ctx.reflection.set(uses);
+            TypedExpr::GetField(field)
+        }
+        Expr::ReflectConstruct {
+            target,
+            name,
+            actuals,
+            line,
+        } => {
+            check_type_reference(target, table, *line, "reflection target")?;
+            let class = match target {
+                Type::Class(class)
+                    if table
+                        .get(class)
+                        .is_some_and(|info| info.kind == ClassKind::User) =>
+                {
+                    class
+                }
+                _ => {
+                    return Err(TypeError::new(
+                        ErrorCode::EReflectTargetType,
+                        *line,
+                        "reflective construction requires a user class type",
+                    ))
+                }
+            };
+            let name = check_expr(name, scope, ctx, table)?;
+            if name.ty() != Some(Type::String) {
+                return Err(TypeError::new(
+                    ErrorCode::ETypeMismatch,
+                    *line,
+                    "reflective class name must have type String",
+                ));
+            }
+            // The name's value selects the class and its constructor at run time.
+            let actuals = actuals
+                .as_ref()
+                .map(|args| {
+                    args.iter()
+                        .map(|arg| check_expr(arg, scope, ctx, table))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .transpose()?;
+            let mut uses = ctx.reflection.get();
+            if actuals.is_some() {
+                uses.new_instance = true;
+            } else {
+                uses.allocate = true;
+            }
+            ctx.reflection.set(uses);
+            TypedExpr::ReflectConstruct {
+                class: class.clone(),
+                name: Box::new(name),
+                actuals,
+                line: *line,
+            }
+        }
+
+        Expr::ReflectInvoke(invoke) => {
+            if invoke.target == Type::Void {
+                return Err(TypeError::new(
+                    ErrorCode::EVoidCallInExpression,
+                    invoke.line,
+                    "void invoke used in expression position",
+                ));
+            }
+            TypedExpr::ReflectInvoke(check_reflect_invoke(invoke, scope, ctx, table)?)
         }
 
         Expr::Call(call) => {
@@ -247,6 +333,100 @@ pub(super) fn check_expr(
                 line: *line,
             }
         }
+    })
+}
+
+/// T-Invoke and T-InvokeStmt, minus the void/non-void split, which the caller
+/// decides from the expression or statement position. The method name, arity
+/// and argument types are left to the runtime (§4, Scoping).
+pub(super) fn check_reflect_invoke(
+    invoke: &ReflectInvoke,
+    scope: &Scope,
+    ctx: &BodyCtx,
+    table: &ClassTable,
+) -> Result<TypedReflectInvoke, TypeError> {
+    let line = invoke.line;
+    check_type_reference(&invoke.target, table, line, "invoke result type")?;
+    let receiver = check_expr(&invoke.receiver, scope, ctx, table)?;
+    check_reflect_receiver(&receiver, table, line)?;
+    let name = check_expr(&invoke.name, scope, ctx, table)?;
+    if name.ty() != Some(Type::String) {
+        return Err(TypeError::new(
+            ErrorCode::ETypeMismatch,
+            line,
+            "reflective method name must have type String",
+        ));
+    }
+    let actuals = invoke
+        .actuals
+        .iter()
+        .map(|arg| check_expr(arg, scope, ctx, table))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut uses = ctx.reflection.get();
+    uses.invoke = true;
+    ctx.reflection.set(uses);
+    Ok(TypedReflectInvoke {
+        target: invoke.target.clone(),
+        receiver: Box::new(receiver),
+        name: Box::new(name),
+        actuals,
+        line,
+    })
+}
+
+fn check_reflect_receiver(
+    receiver: &TypedExpr,
+    table: &ClassTable,
+    line: u32,
+) -> Result<(), TypeError> {
+    // A null receiver type-checks like any class reference and aborts at run time.
+    let user_receiver = match receiver.ty() {
+        None => true,
+        Some(Type::Class(class)) => table
+            .get(&class)
+            .is_some_and(|info| info.kind == ClassKind::User),
+        Some(_) => false,
+    };
+    if !user_receiver {
+        return Err(TypeError::new(
+            ErrorCode::EReflectReceiverType,
+            line,
+            "reflection receiver must be a user class reference",
+        ));
+    }
+    Ok(())
+}
+
+/// T-GetField also supplies the shared checks for T-SetField.
+pub(super) fn check_reflect_field(
+    field: &crate::ast::ReflectField,
+    scope: &Scope,
+    ctx: &BodyCtx,
+    table: &ClassTable,
+) -> Result<TypedReflectField, TypeError> {
+    check_type_reference(&field.target, table, field.line, "reflection field type")?;
+    if field.target == Type::Void {
+        return Err(TypeError::new(
+            ErrorCode::EReflectTargetType,
+            field.line,
+            "getfield and setfield cannot request void",
+        ));
+    }
+    let receiver = check_expr(&field.receiver, scope, ctx, table)?;
+    check_reflect_receiver(&receiver, table, field.line)?;
+    let name = check_expr(&field.name, scope, ctx, table)?;
+    if name.ty() != Some(Type::String) {
+        return Err(TypeError::new(
+            ErrorCode::ETypeMismatch,
+            field.line,
+            "reflective field name must have type String",
+        ));
+    }
+    Ok(TypedReflectField {
+        target: field.target.clone(),
+        receiver: Box::new(receiver),
+        name: Box::new(name),
+        line: field.line,
     })
 }
 

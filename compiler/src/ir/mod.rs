@@ -1,9 +1,11 @@
+pub(crate) mod debug_info;
 mod declare;
 mod dump;
 pub mod gc_roots;
 mod liveness;
 pub(crate) use liveness::remove_dead_copies;
 pub mod lower;
+mod reflect_metadata;
 pub mod register_allocator;
 pub mod runtime;
 pub mod statics;
@@ -72,6 +74,8 @@ pub enum Section {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DataItem {
     U32(u32),
+    // A native 64-bit integer word, without relocation.
+    Word(u64),
     // A relocation; the target determines address width
     Addr(SymbolId),
     // For static strings and other raw data
@@ -84,11 +88,22 @@ pub enum DataItem {
 /// declarations also carry line 0).
 pub const GENERATED_LINE: u32 = 0;
 
+/// Whether this is the `-g` debug build. The default build must not change
+/// when debug-only behavior is added, so every such change checks this.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DebugMode {
+    #[default]
+    Off,
+    On,
+}
+
 pub struct CheckedIr {
     program: ProgramIr,
 }
 
 pub struct ProgramIr {
+    /// Source declarations for DWARF; absent from the default build.
+    pub(crate) debug_info: Option<debug_info::DebugInfo>,
     pub symbols: Vec<Symbol>,
     pub signatures: Vec<Signature>,
     pub functions: Vec<FunctionIr>,
@@ -133,8 +148,18 @@ pub struct FunctionIr {
     pub register_names: Vec<Option<String>>,
     // Frame construction initializes these slots to null.
     pub root_slots: u32,
+    /// Under -g, named references live directly in these GC root slots.
+    pub debug_root_homes: std::collections::HashMap<VirtualRegId, u32>,
     pub blocks: Vec<BasicBlock>,
     pub entry: BlockId,
+    /// The line the method or constructor is declared on; `GENERATED_LINE` for
+    /// functions the compiler writes (`lo_entry`, implicit constructors, the
+    /// preamble's IO methods).
+    pub decl_line: u32,
+    /// The line of the body's closing `}` (`GENERATED_LINE` for functions the
+    /// compiler writes). Under `-g`, the hidden return at the end of a void body
+    /// is marked with it.
+    pub end_line: u32,
 }
 
 impl FunctionIr {
@@ -167,6 +192,13 @@ impl FunctionIr {
 pub struct BasicBlock {
     pub instructions: Vec<Instruction>,
     pub terminator: Terminator,
+    /// The source line of the terminator, when it is source code of its own: an
+    /// `if`/`while` test, a `return` or `break`, or a branch inside an expression.
+    /// `None` for code the compiler adds: jumps that only connect blocks (out of
+    /// a method's setup block, into a loop test, to an `if` join, a loop's back
+    /// edge) and the hidden return at the end of a void body. These never become
+    /// a debugger stopping point.
+    pub terminator_line: Option<u32>,
 }
 
 pub struct Instruction {

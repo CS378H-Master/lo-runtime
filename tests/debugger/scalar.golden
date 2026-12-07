@@ -1,0 +1,11 @@
+Breakpoint 1 at scalar.lo:5 (main)
+Breakpoint 2 at scalar.lo:7 (main)
+Hit breakpoint 1: scalar.lo:5
+count = 0
+ready = false
+ready = false
+Hit breakpoint 2: scalar.lo:7
+count = -7
+ready = true
+count = -7
+Debuggee exited with code 5

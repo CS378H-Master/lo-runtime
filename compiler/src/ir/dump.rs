@@ -65,6 +65,7 @@ impl ProgramIr {
     fn write_data_item(&self, output: &mut String, item: &DataItem) {
         match item {
             DataItem::U32(value) => writeln!(output, "  u32 {value}").unwrap(),
+            DataItem::Word(value) => writeln!(output, "  word {value}").unwrap(),
             DataItem::Addr(symbol) => {
                 writeln!(output, "  addr {}", self.symbol_text(*symbol)).unwrap()
             }
@@ -189,6 +190,16 @@ impl<'a> FunctionDump<'a> {
             self.function.root_slots,
         )
         .unwrap();
+        let mut homes: Vec<_> = self.function.debug_root_homes.iter().collect();
+        homes.sort_by_key(|(register, _)| register.0);
+        for (&register, &slot) in homes {
+            writeln!(
+                output,
+                "  ; {} lives in root{slot}",
+                self.typed_register_text(register)
+            )
+            .unwrap();
+        }
     }
 
     fn write_block(&self, output: &mut String, id: BlockId, block: &BasicBlock) {

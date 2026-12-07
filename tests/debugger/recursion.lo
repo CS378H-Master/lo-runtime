@@ -1,0 +1,14 @@
+class Main () {
+    int fact(int n) {
+        int smaller;
+        if ((n = 0)) {
+            return 1;
+        } else {
+            smaller = this.fact((n - 1));
+            return (n * smaller);
+        }
+    }
+    int main() {
+        return this.fact(3);
+    }
+}

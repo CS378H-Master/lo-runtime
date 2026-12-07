@@ -1,0 +1,35 @@
+// Debug metadata fixture: inheritance, recursive references, implicit/explicit
+// constructors, stack-passed parameters, unused locals, and both kinds of main.
+class Base (int count;) [
+    Base() { count = 7; }
+] {
+    int id() { return count; }
+}
+class Child extends Base (bool enabled; String label; Base next;) [
+    Child() { super(); enabled = true; label = "debug"; next = null; }
+] {
+    Base same(Base other, bool flag, String text, int a, int b, int c, int d) {
+        int unused0, unused1, unused2, unused3, unused4, unused5, unused6, unused7;
+        out.print_string(text);
+        return other;
+    }
+    void reset() { enabled = false; }
+    String text() { return label; }
+}
+class Leaf (int value;) { }
+class Main () {
+    int main() {
+        Child child;
+        Base base;
+        Leaf leaf;
+        bool ready;
+        String text;
+        child = new Child();
+        base = child.same(child, true, "", 1, 2, 3, 4);
+        leaf = new Leaf(35);
+        ready = true;
+        text = child.text();
+        child.reset();
+        return base.id();
+    }
+}

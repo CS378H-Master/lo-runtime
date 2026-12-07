@@ -2,7 +2,7 @@
 //! sorted by start; Poletto and Sarkar, 1999) for the System V AMD64 ABI.
 //!
 //! Input: the rooted, checked IR and `TargetConstraints::system_v()`. Output: one
-//! location (register or spill slot) per virtual register, per function.
+//! location (register, spill slot, or debug root home) per virtual register.
 //!
 //! 1. `ir::liveness`: liveness across the control-flow graph, and which values
 //!    are live across each call.
@@ -14,6 +14,11 @@
 //!    registers; any other value takes caller-saved ones first.
 //! 4. target.rs: the register pool and the callee-saved set.
 //!
+//! Under `-g`, named values (`this`, formals, locals) first get stack slots of
+//! their own (root slots for references in calling functions) and are left out
+//! of the scan, so each stays at one stack address
+//! for the whole function, which is what the debug info describes.
+//!
 //! Code generation (`codegen::frame`) turns the result into spill addresses and
 //! saves and restores the callee-saved registers the allocation used.
 
@@ -23,7 +28,7 @@ pub mod spill_all;
 mod target;
 
 use crate::ir::liveness::compute_function_liveness;
-use crate::ir::{CheckedIr, SymbolId, VirtualRegId};
+use crate::ir::{CheckedIr, DebugMode, FunctionIr, SymbolId, VirtualRegId};
 use std::collections::HashMap;
 
 pub use target::{PhysicalRegId, TargetConstraints};
@@ -35,6 +40,7 @@ pub struct SpillSlotId(pub usize);
 pub enum PhysicalLocation {
     Register(PhysicalRegId),
     Spill(SpillSlotId),
+    Root(u32),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -52,7 +58,11 @@ pub struct ProgramAllocation {
     pub function_allocations: HashMap<SymbolId, FunctionAllocation>,
 }
 
-pub fn allocate_registers(ir: &CheckedIr, target: &TargetConstraints) -> ProgramAllocation {
+pub fn allocate_registers(
+    ir: &CheckedIr,
+    target: &TargetConstraints,
+    debug: DebugMode,
+) -> ProgramAllocation {
     target::debug_check(target);
     let function_allocations = ir
         .program()
@@ -60,12 +70,42 @@ pub fn allocate_registers(ir: &CheckedIr, target: &TargetConstraints) -> Program
         .iter()
         .map(|function| {
             let liveness = compute_function_liveness(function);
-            let intervals = live_intervals::build_function_live_intervals(function, &liveness);
-            let allocation = allocation::allocate_function(function, &intervals, target);
+            let homes = stack_homes(function, debug);
+            let intervals: Vec<_> =
+                live_intervals::build_function_live_intervals(function, &liveness)
+                    .into_iter()
+                    .filter(|interval| !homes.contains_key(&interval.register))
+                    .collect();
+            let allocation = allocation::allocate_function(function, &intervals, target, homes);
             (function.symbol, allocation)
         })
         .collect();
     ProgramAllocation {
         function_allocations,
     }
+}
+
+/// Under `-g`, permanent root homes for named references in calling functions,
+/// and consecutive spill slots for other named values; otherwise none.
+fn stack_homes(function: &FunctionIr, debug: DebugMode) -> HashMap<VirtualRegId, PhysicalLocation> {
+    if debug == DebugMode::Off {
+        return HashMap::new();
+    }
+    let named_registers = (0..function.register_names.len())
+        .filter(|&register| function.register_names[register].is_some())
+        .map(VirtualRegId);
+    let mut next_spill = 0;
+    named_registers
+        .map(|register| {
+            let location = match function.debug_root_homes.get(&register) {
+                Some(&slot) => PhysicalLocation::Root(slot),
+                None => {
+                    let slot = SpillSlotId(next_spill);
+                    next_spill += 1;
+                    PhysicalLocation::Spill(slot)
+                }
+            };
+            (register, location)
+        })
+        .collect()
 }

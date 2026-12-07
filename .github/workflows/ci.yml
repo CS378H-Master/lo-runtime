@@ -29,6 +29,24 @@ jobs:
           cargo clippy --all-targets -- -D warnings
           cargo fmt --check
 
+  debugger:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        run: echo "present=$([ -f debugger/Cargo.toml ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
+      - if: steps.check.outputs.present == 'yes'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - if: steps.check.outputs.present == 'yes'
+        working-directory: debugger
+        run: |
+          cargo build
+          cargo test
+          cargo clippy --all-targets -- -D warnings
+          cargo fmt --check
+
   zig:
     runs-on: ubuntu-latest
     steps:

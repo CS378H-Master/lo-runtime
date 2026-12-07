@@ -5,8 +5,9 @@ use std::collections::HashMap;
 
 use crate::layout::{class_layout, ClassLayout, Target};
 use crate::symbols;
-use crate::type_checker::{ClassTable, TypedProgram};
+use crate::type_checker::{ClassKind, ClassTable, TypedProgram};
 
+use super::reflect::{lower_construct, GETFIELD_HELPERS, SETFIELD_HELPERS};
 use super::{lower_constructor, lower_method, lower_startup};
 use crate::ir::*;
 
@@ -14,6 +15,7 @@ pub(super) struct Context<'a> {
     pub ir: ProgramIr,
     pub classes: &'a ClassTable,
     pub target: Target,
+    pub debug: DebugMode,
     layouts: HashMap<String, ClassLayout>,
     bytes: HashMap<Vec<u8>, SymbolId>,
 }
@@ -24,13 +26,21 @@ pub fn lower_program(
     program: &TypedProgram,
     classes: &ClassTable,
     target: Target,
+    debug: DebugMode,
 ) -> Result<CheckedIr, String> {
-    let mut ctx = Context::new(classes, target);
+    if program.reflection.any() && target != crate::layout::NATIVE {
+        return Err("IR: reflection requires the native target".into());
+    }
+    let mut ctx = Context::new(classes, target, debug);
     ctx.declarations(program)?;
     for class in &program.classes {
         for ctor in &class.constructors {
             let function = lower_constructor(&mut ctx, &class.class_name, ctor)?;
             ctx.ir.functions.push(function);
+            if program.reflection.new_instance && class.kind == ClassKind::User {
+                let construct = lower_construct(&mut ctx, &class.class_name, ctor)?;
+                ctx.ir.functions.push(construct);
+            }
         }
         for method in &class.methods {
             let function = lower_method(&mut ctx, &class.class_name, method)?;
@@ -39,13 +49,19 @@ pub fn lower_program(
     }
     let startup = lower_startup(&mut ctx)?;
     ctx.ir.functions.push(startup);
+    if debug == DebugMode::On {
+        ctx.ir.debug_info = Some(debug_info::DebugInfo::new(
+            program, classes, &ctx.ir, target,
+        )?);
+    }
     ctx.ir.verify()
 }
 
 impl<'a> Context<'a> {
-    fn new(classes: &'a ClassTable, target: Target) -> Self {
+    fn new(classes: &'a ClassTable, target: Target, debug: DebugMode) -> Self {
         Self {
             ir: ProgramIr {
+                debug_info: None,
                 symbols: vec![],
                 signatures: vec![],
                 functions: vec![],
@@ -54,6 +70,7 @@ impl<'a> Context<'a> {
             },
             classes,
             target,
+            debug,
             layouts: HashMap::new(),
             bytes: HashMap::new(),
         }
@@ -92,6 +109,13 @@ impl<'a> Context<'a> {
                 self.ir.declare_constructor(name, ctor)?;
             }
             for method in &class.methods {
+                if matches!(
+                    method.body,
+                    crate::type_checker::TypedMethodBody::ReflectQuery
+                ) {
+                    self.ir
+                        .runtime_function(&format!("lo_reflect_{}", method.method_name))?;
+                }
                 self.ir
                     .declare_method(name, &info.effective_methods[&method.method_name].sig)?;
             }
@@ -99,6 +123,37 @@ impl<'a> Context<'a> {
                 .insert(name.clone(), class_layout(self.target, self.classes, name));
         }
         crate::ir::statics::define_static_data(&mut self.ir, self.classes, self.target)?;
+        if program.reflection.reflect {
+            self.ir.runtime_function("lo_reflect_class")?;
+        }
+        if program.reflection.allocate {
+            self.ir.runtime_function("lo_reflect_allocate")?;
+        }
+        if program.reflection.new_instance {
+            self.ir.runtime_function("lo_reflect_constructor")?;
+        }
+        if program.reflection.invoke {
+            self.ir.runtime_function("lo_reflect_method")?;
+        }
+        if program.reflection.getfield {
+            for helper in GETFIELD_HELPERS {
+                self.ir.runtime_function(helper)?;
+            }
+        }
+        if program.reflection.setfield {
+            for helper in SETFIELD_HELPERS {
+                self.ir.runtime_function(helper)?;
+            }
+        }
+        if program.reflection.any() {
+            reflect_metadata::define(
+                &mut self.ir,
+                self.classes,
+                &self.layouts,
+                program.reflection,
+            )?;
+        }
+
         let startup = self
             .ir
             .declare_callable("lo_entry", vec![], Some(IrType::Int32))?;

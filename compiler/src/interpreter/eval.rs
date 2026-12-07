@@ -6,7 +6,7 @@ use crate::ast::{Binop, IoOp, Type, Unop};
 use crate::type_checker::{
     BindingInfo, CastDirection, ClassTable, MethodResolution, TypedClassDecl, TypedConstructor,
     TypedDelegation, TypedExpr, TypedMethodBody, TypedMethodCall, TypedMethodDecl, TypedObjName,
-    TypedProgram, TypedStmt,
+    TypedProgram, TypedStmt, TypedVar,
 };
 
 use super::abort::AbortKind;
@@ -128,6 +128,10 @@ impl<'p> Interp<'p> {
                 let id = self.construct(class, vals)?;
                 Ok(Value::Obj(Some(id)))
             }
+            TypedExpr::Reflect(..)
+            | TypedExpr::GetField(_)
+            | TypedExpr::ReflectConstruct { .. }
+            | TypedExpr::ReflectInvoke(_) => Err(Signal::Abort(AbortKind::ReflectionUnsupported)),
             TypedExpr::Call(call) => self.eval_call(call, frame),
             TypedExpr::Unop { op, operand, .. } => {
                 let v = self.eval_expr(operand, frame)?;
@@ -432,6 +436,7 @@ impl<'p> Interp<'p> {
                     Err(abort @ Signal::Abort(_)) => Err(abort),
                 }
             }
+            TypedMethodBody::ReflectQuery => Err(Signal::Abort(AbortKind::ReflectionUnsupported)),
             TypedMethodBody::Io(_) => {
                 unreachable!("interpreter invariant: I/O methods dispatch via MethodResolution::Io")
             }
@@ -478,7 +483,7 @@ impl<'p> Interp<'p> {
         match ctor {
             TypedConstructor::Implicit { fields } => {
                 // `this.field_i = formal_i`, positionally, in field order.
-                for (i, (name, _)) in fields.iter().enumerate() {
+                for (i, TypedVar { name, .. }) in fields.iter().enumerate() {
                     let slot = self.field_slot(this, name);
                     self.heap.set_field(this, slot, args[i]);
                 }
@@ -645,6 +650,9 @@ impl<'p> Interp<'p> {
             TypedStmt::CallStmt(call) => {
                 self.eval_call(call, frame)?;
                 Ok(())
+            }
+            TypedStmt::Invoke(_) | TypedStmt::SetField(..) => {
+                Err(Signal::Abort(AbortKind::ReflectionUnsupported))
             }
         }
     }
@@ -956,7 +964,12 @@ mod tests {
         let (p, t) = tiny();
         let mut it = Interp::new(&p, &t, DEFAULT_HEAP_LIMIT);
         let empty = it.heap.empty();
-        let mut f = Frame::new(None, &[], vec![], &[("x".to_string(), Type::Int)], empty);
+        let x = TypedVar {
+            name: "x".into(),
+            ty: Type::Int,
+            line: 0,
+        };
+        let mut f = Frame::new(None, &[], vec![], &[x], empty);
         let stmt = TypedStmt::Assign {
             target: "x".to_string(),
             binding: BindingInfo::Local(Type::Int),
@@ -973,7 +986,12 @@ mod tests {
         let (p, t) = tiny();
         let mut it = Interp::new(&p, &t, DEFAULT_HEAP_LIMIT);
         let empty = it.heap.empty();
-        let locals = [("i".to_string(), Type::Int), ("s".to_string(), Type::Int)];
+        let local = |name: &str| TypedVar {
+            name: name.into(),
+            ty: Type::Int,
+            line: 0,
+        };
+        let locals = [local("i"), local("s")];
         let mut f = Frame::new(None, &[], vec![], &locals, empty);
         let var = |n: &str| {
             Box::new(TypedExpr::Var {
@@ -1011,6 +1029,7 @@ mod tests {
             vec![],
             0,
         );
+
         let loop_stmt = TypedStmt::While(TypedExpr::Bool(true, 0), vec![inner], 0);
         it.exec_block(std::slice::from_ref(&loop_stmt), &mut f)
             .unwrap();

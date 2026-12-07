@@ -5,24 +5,37 @@
 //! the call (the collector updated the slot if the object moved). Every other
 //! slot is set to null, so an object the function no longer needs is not kept
 //! alive (`runtime-abi.md` §3.3). Each `Ref` gets one slot for the whole function.
+//!
+//! Under `-g`, named references live directly in permanent root slots. They
+//! stay visible to both the collector and DWARF while their caller is suspended;
+//! only temporary references need save/reload instructions around calls.
 
 use std::collections::{BTreeMap, HashMap};
 
 use super::liveness::live_across_calls;
 use super::*;
 
-pub fn insert_gc_roots(ir: CheckedIr) -> ProgramIr {
+pub fn insert_gc_roots(ir: CheckedIr, debug: DebugMode) -> ProgramIr {
     let mut program = ir.into_program();
     for function in &mut program.functions {
-        insert_function_roots(function);
+        insert_function_roots(function, debug);
     }
     program
 }
 
-fn insert_function_roots(function: &mut FunctionIr) {
-    let live_refs_at_call = refs_live_across_calls(function);
+fn insert_function_roots(function: &mut FunctionIr, debug: DebugMode) {
+    let live_refs_at_call = refs_live_across_calls(function, debug);
     let slots = assign_root_slots(&live_refs_at_call);
     let all_slots = 0..slots.len() as u32;
+    function.debug_root_homes = slots
+        .iter()
+        .filter(|(register, _)| {
+            debug == DebugMode::On && function.register_names[register.0].is_some()
+        })
+        .map(|(&register, &slot)| (register, slot))
+        .collect();
+    let home_slots: std::collections::HashSet<_> =
+        function.debug_root_homes.values().copied().collect();
 
     for (block_index, block) in function.blocks.iter_mut().enumerate() {
         let mut instructions = Vec::with_capacity(block.instructions.len());
@@ -34,6 +47,11 @@ fn insert_function_roots(function: &mut FunctionIr) {
                 instructions.push(instruction);
                 continue;
             };
+            let saved: Vec<_> = saved
+                .iter()
+                .copied()
+                .filter(|register| !function.debug_root_homes.contains_key(register))
+                .collect();
             let line = instruction.line;
             let at_line = |kind| Instruction { kind, line };
             let saved_slots: Vec<u32> = saved.iter().map(|register| slots[register]).collect();
@@ -43,7 +61,10 @@ fn insert_function_roots(function: &mut FunctionIr) {
                     value: Operand::Value(register),
                 }));
             }
-            for slot in all_slots.clone().filter(|slot| !saved_slots.contains(slot)) {
+            for slot in all_slots
+                .clone()
+                .filter(|slot| !home_slots.contains(slot) && !saved_slots.contains(slot))
+            {
                 instructions.push(at_line(InstructionKind::RootStore {
                     slot,
                     value: Operand::Null,
@@ -78,10 +99,24 @@ fn assign_root_slots(
 }
 
 /// The `Ref`s whose values must survive each call. Keys sort in program order.
-fn refs_live_across_calls(function: &FunctionIr) -> BTreeMap<(usize, usize), Vec<VirtualRegId>> {
+/// Under `-g`, every named `Ref` survives every call (see the module comment).
+fn refs_live_across_calls(
+    function: &FunctionIr,
+    debug: DebugMode,
+) -> BTreeMap<(usize, usize), Vec<VirtualRegId>> {
+    let is_ref = |register: &VirtualRegId| function.register_types[register.0] == IrType::Ref;
+    let named_refs: Vec<_> = (0..function.register_names.len())
+        .map(VirtualRegId)
+        .filter(|register| is_ref(register) && function.register_names[register.0].is_some())
+        .collect();
     let mut across = live_across_calls(function);
     for values in across.values_mut() {
-        values.retain(|register| function.register_types[register.0] == IrType::Ref);
+        values.retain(is_ref);
+        if debug == DebugMode::On {
+            values.extend(&named_refs);
+            values.sort_by_key(|register| register.0);
+            values.dedup();
+        }
     }
     across
 }

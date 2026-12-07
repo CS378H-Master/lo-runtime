@@ -1,0 +1,635 @@
+0x00000066: Compile Unit: length = 0x000005ea, format = DWARF32, version = 0x0005, unit_type = DW_UT_compile, abbr_offset = 0x003b, addr_size = 0x08 (next unit at 0x00000654)
+
+0x00000072: DW_TAG_compile_unit
+              DW_AT_producer	("lo-compiler 0.1.0")
+              DW_AT_language	(DW_LANG_C99)
+              DW_AT_name	("metadata.lo")
+              DW_AT_comp_dir	("/private/tmp/lo-pr49-vm/build")
+              DW_AT_low_pc	(0x0000000000405bb1)
+              DW_AT_high_pc	(0x00000000004068f3)
+              DW_AT_stmt_list	(0x000000b4)
+
+0x000000c1:   DW_TAG_base_type
+                DW_AT_name	("int")
+                DW_AT_byte_size	(0x04)
+                DW_AT_encoding	(DW_ATE_signed)
+
+0x000000c8:   DW_TAG_base_type
+                DW_AT_name	("bool")
+                DW_AT_byte_size	(0x01)
+                DW_AT_encoding	(DW_ATE_boolean)
+
+0x000000d0:   DW_TAG_pointer_type
+                DW_AT_byte_size	(0x08)
+                DW_AT_type	(0x000000d6 "String")
+
+0x000000d6:   DW_TAG_class_type
+                DW_AT_name	("String")
+                DW_AT_byte_size	(16)
+
+0x000000df:   DW_TAG_pointer_type
+                DW_AT_byte_size	(0x08)
+                DW_AT_type	(0x000000e5 "Input")
+
+0x000000e5:   DW_TAG_class_type
+                DW_AT_name	("Input")
+                DW_AT_byte_size	(16)
+
+0x000000ed:   DW_TAG_pointer_type
+                DW_AT_byte_size	(0x08)
+                DW_AT_type	(0x000000f3 "Output")
+
+0x000000f3:   DW_TAG_class_type
+                DW_AT_name	("Output")
+                DW_AT_byte_size	(24)
+
+0x000000fc:   DW_TAG_pointer_type
+                DW_AT_byte_size	(0x08)
+                DW_AT_type	(0x00000102 "Base")
+
+0x00000102:   DW_TAG_class_type
+                DW_AT_name	("Base")
+                DW_AT_byte_size	(24)
+
+0x00000109:     DW_TAG_member
+                  DW_AT_name	("count")
+                  DW_AT_type	(0x000000c1 "int")
+                  DW_AT_data_member_location	(16)
+
+0x00000115:     NULL
+
+0x00000116:   DW_TAG_pointer_type
+                DW_AT_byte_size	(0x08)
+                DW_AT_type	(0x0000011c "Child")
+
+0x0000011c:   DW_TAG_class_type
+                DW_AT_name	("Child")
+                DW_AT_byte_size	(48)
+
+0x00000124:     DW_TAG_inheritance
+                  DW_AT_type	(0x00000102 "Base")
+                  DW_AT_data_member_location	(0)
+
+0x0000012a:     DW_TAG_member
+                  DW_AT_name	("enabled")
+                  DW_AT_type	(0x000000c8 "bool")
+                  DW_AT_data_member_location	(24)
+
+0x00000138:     DW_TAG_member
+                  DW_AT_name	("label")
+                  DW_AT_type	(0x000000d0 "String *")
+                  DW_AT_data_member_location	(32)
+
+0x00000144:     DW_TAG_member
+                  DW_AT_name	("next")
+                  DW_AT_type	(0x000000fc "Base *")
+                  DW_AT_data_member_location	(40)
+
+0x0000014f:     NULL
+
+0x00000150:   DW_TAG_pointer_type
+                DW_AT_byte_size	(0x08)
+                DW_AT_type	(0x00000156 "Leaf")
+
+0x00000156:   DW_TAG_class_type
+                DW_AT_name	("Leaf")
+                DW_AT_byte_size	(24)
+
+0x0000015d:     DW_TAG_member
+                  DW_AT_name	("value")
+                  DW_AT_type	(0x000000c1 "int")
+                  DW_AT_data_member_location	(16)
+
+0x00000169:     NULL
+
+0x0000016a:   DW_TAG_pointer_type
+                DW_AT_byte_size	(0x08)
+                DW_AT_type	(0x00000170 "Main")
+
+0x00000170:   DW_TAG_class_type
+                DW_AT_name	("Main")
+                DW_AT_byte_size	(16)
+
+0x00000177:   DW_TAG_subprogram
+                DW_AT_name	("Input")
+                DW_AT_low_pc	(0x0000000000405bc1)
+                DW_AT_high_pc	(0x0000000000405bcf)
+                DW_AT_frame_base	(DW_OP_call_frame_cfa)
+                DW_AT_decl_file	("/private/tmp/lo-pr49-vm/build/metadata.lo")
+                DW_AT_decl_line	(0)
+                DW_AT_external	(0x00)
+
+0x0000018f:     DW_TAG_formal_parameter
+                  DW_AT_name	("this")
+                  DW_AT_type	(0x000000df "Input *")
+                  DW_AT_decl_line	(0)
+                  DW_AT_location	(DW_OP_fbreg -24)
+                  DW_AT_artificial	(true)
+
+0x0000019d:     NULL
+
+0x0000019e:   DW_TAG_subprogram
+                DW_AT_name	("read_int")
+                DW_AT_low_pc	(0x0000000000405bcf)
+                DW_AT_high_pc	(0x0000000000405c24)
+                DW_AT_frame_base	(DW_OP_call_frame_cfa)
+                DW_AT_decl_file	("/private/tmp/lo-pr49-vm/build/metadata.lo")
+                DW_AT_decl_line	(0)
+                DW_AT_external	(0x00)
+                DW_AT_type	(0x000000c1 "int")
+
+0x000001bd:     DW_TAG_formal_parameter
+                  DW_AT_name	("this")
+                  DW_AT_type	(0x000000df "Input *")
+                  DW_AT_decl_line	(0)
+                  DW_AT_location	(DW_OP_fbreg -48)
+                  DW_AT_artificial	(true)
+
+0x000001cb:     NULL
+
+0x000001cc:   DW_TAG_subprogram
+                DW_AT_name	("read_bool")
+                DW_AT_low_pc	(0x0000000000405c24)
+                DW_AT_high_pc	(0x0000000000405c7c)
+                DW_AT_frame_base	(DW_OP_call_frame_cfa)
+                DW_AT_decl_file	("/private/tmp/lo-pr49-vm/build/metadata.lo")
+                DW_AT_decl_line	(0)
+                DW_AT_external	(0x00)
+                DW_AT_type	(0x000000c8 "bool")
+
+0x000001ec:     DW_TAG_formal_parameter
+                  DW_AT_name	("this")
+                  DW_AT_type	(0x000000df "Input *")
+                  DW_AT_decl_line	(0)
+                  DW_AT_location	(DW_OP_fbreg -48)
+                  DW_AT_artificial	(true)
+
+0x000001fa:     NULL
+
+0x000001fb:   DW_TAG_subprogram
+                DW_AT_name	("read_string")
+                DW_AT_low_pc	(0x0000000000405c7c)
+                DW_AT_high_pc	(0x0000000000405cd3)
+                DW_AT_frame_base	(DW_OP_call_frame_cfa)
+                DW_AT_decl_file	("/private/tmp/lo-pr49-vm/build/metadata.lo")
+                DW_AT_decl_line	(0)
+                DW_AT_external	(0x00)
+                DW_AT_type	(0x000000d0 "String *")
+
+0x0000021d:     DW_TAG_formal_parameter
+                  DW_AT_name	("this")
+                  DW_AT_type	(0x000000df "Input *")
+                  DW_AT_decl_line	(0)
+                  DW_AT_location	(DW_OP_fbreg -48)
+                  DW_AT_artificial	(true)
+
+0x0000022b:     NULL
+
+0x0000022c:   DW_TAG_subprogram
+                DW_AT_name	("eof")
+                DW_AT_low_pc	(0x0000000000405cd3)
+                DW_AT_high_pc	(0x0000000000405d2b)
+                DW_AT_frame_base	(DW_OP_call_frame_cfa)
+                DW_AT_decl_file	("/private/tmp/lo-pr49-vm/build/metadata.lo")
+                DW_AT_decl_line	(0)
+                DW_AT_external	(0x00)
+                DW_AT_type	(0x000000c8 "bool")
+
+0x00000246:     DW_TAG_formal_parameter
+                  DW_AT_name	("this")
+                  DW_AT_type	(0x000000df "Input *")
+                  DW_AT_decl_line	(0)
+                  DW_AT_location	(DW_OP_fbreg -48)
+                  DW_AT_artificial	(true)
+
+0x00000254:     NULL
+
+0x00000255:   DW_TAG_subprogram
+                DW_AT_name	("Output")
+                DW_AT_low_pc	(0x0000000000405d2b)
+                DW_AT_high_pc	(0x0000000000405d39)
+                DW_AT_frame_base	(DW_OP_call_frame_cfa)
+                DW_AT_decl_file	("/private/tmp/lo-pr49-vm/build/metadata.lo")
+                DW_AT_decl_line	(0)
+                DW_AT_external	(0x00)
+
+0x0000026e:     DW_TAG_formal_parameter
+                  DW_AT_name	("this")
+                  DW_AT_type	(0x000000ed "Output *")
+                  DW_AT_decl_line	(0)
+                  DW_AT_location	(DW_OP_fbreg -24)
+                  DW_AT_artificial	(true)
+
+0x0000027c:     NULL
+
+0x0000027d:   DW_TAG_subprogram
+                DW_AT_name	("print_int")
+                DW_AT_low_pc	(0x0000000000405d39)
+                DW_AT_high_pc	(0x0000000000405d92)
+                DW_AT_frame_base	(DW_OP_call_frame_cfa)
+                DW_AT_decl_file	("/private/tmp/lo-pr49-vm/build/metadata.lo")
+                DW_AT_decl_line	(0)
+                DW_AT_external	(0x00)
+
+0x00000299:     DW_TAG_formal_parameter
+                  DW_AT_name	("this")
+                  DW_AT_type	(0x000000ed "Output *")
+                  DW_AT_decl_line	(0)
+                  DW_AT_location	(DW_OP_fbreg -48)
+                  DW_AT_artificial	(true)
+
+0x000002a7:     DW_TAG_formal_parameter
+                  DW_AT_name	("n")
+                  DW_AT_type	(0x000000c1 "int")
+                  DW_AT_decl_line	(0)
+                  DW_AT_location	(DW_OP_fbreg -56)
+
+0x000002b2:     NULL
+
+0x000002b3:   DW_TAG_subprogram
+                DW_AT_name	("print_bool")
+                DW_AT_low_pc	(0x0000000000405d92)
+                DW_AT_high_pc	(0x0000000000405deb)
+                DW_AT_frame_base	(DW_OP_call_frame_cfa)
+                DW_AT_decl_file	("/private/tmp/lo-pr49-vm/build/metadata.lo")
+                DW_AT_decl_line	(0)
+                DW_AT_external	(0x00)
+
+0x000002d0:     DW_TAG_formal_parameter
+                  DW_AT_name	("this")
+                  DW_AT_type	(0x000000ed "Output *")
+                  DW_AT_decl_line	(0)
+                  DW_AT_location	(DW_OP_fbreg -48)
+                  DW_AT_artificial	(true)
+
+0x000002de:     DW_TAG_formal_parameter
+                  DW_AT_name	("b")
+                  DW_AT_type	(0x000000c8 "bool")
+                  DW_AT_decl_line	(0)
+                  DW_AT_location	(DW_OP_fbreg -56)
+
+0x000002e9:     NULL
+
+0x000002ea:   DW_TAG_subprogram
+                DW_AT_name	("print_string")
+                DW_AT_low_pc	(0x0000000000405deb)
+                DW_AT_high_pc	(0x0000000000405e5e)
+                DW_AT_frame_base	(DW_OP_call_frame_cfa)
+                DW_AT_decl_file	("/private/tmp/lo-pr49-vm/build/metadata.lo")
+                DW_AT_decl_line	(0)
+                DW_AT_external	(0x00)
+
+0x00000309:     DW_TAG_formal_parameter
+                  DW_AT_name	("this")
+                  DW_AT_type	(0x000000ed "Output *")
+                  DW_AT_decl_line	(0)
+                  DW_AT_location	(DW_OP_fbreg -56)
+                  DW_AT_artificial	(true)
+
+0x00000317:     DW_TAG_formal_parameter
+                  DW_AT_name	("s")
+                  DW_AT_type	(0x000000d0 "String *")
+                  DW_AT_decl_line	(0)
+                  DW_AT_location	(DW_OP_fbreg -64)
+
+0x00000322:     NULL
+
+0x00000323:   DW_TAG_subprogram
+                DW_AT_name	("println")
+                DW_AT_low_pc	(0x0000000000405e5e)
+                DW_AT_high_pc	(0x0000000000405eb3)
+                DW_AT_frame_base	(DW_OP_call_frame_cfa)
+                DW_AT_decl_file	("/private/tmp/lo-pr49-vm/build/metadata.lo")
+                DW_AT_decl_line	(0)
+                DW_AT_external	(0x00)
+
+0x0000033d:     DW_TAG_formal_parameter
+                  DW_AT_name	("this")
+                  DW_AT_type	(0x000000ed "Output *")
+                  DW_AT_decl_line	(0)
+                  DW_AT_location	(DW_OP_fbreg -48)
+                  DW_AT_artificial	(true)
+
+0x0000034b:     NULL
+
+0x0000034c:   DW_TAG_subprogram
+                DW_AT_name	("Base")
+                DW_AT_low_pc	(0x0000000000406149)
+                DW_AT_high_pc	(0x0000000000406165)
+                DW_AT_frame_base	(DW_OP_call_frame_cfa)
+                DW_AT_decl_file	("/private/tmp/lo-pr49-vm/build/metadata.lo")
+                DW_AT_decl_line	(4)
+                DW_AT_external	(0x00)
+
+0x00000363:     DW_TAG_formal_parameter
+                  DW_AT_name	("this")
+                  DW_AT_type	(0x000000fc "Base *")
+                  DW_AT_decl_line	(4)
+                  DW_AT_location	(DW_OP_fbreg -24)
+                  DW_AT_artificial	(true)
+
+0x00000371:     NULL
+
+0x00000372:   DW_TAG_subprogram
+                DW_AT_name	("id")
+                DW_AT_low_pc	(0x0000000000406165)
+                DW_AT_high_pc	(0x0000000000406181)
+                DW_AT_frame_base	(DW_OP_call_frame_cfa)
+                DW_AT_decl_file	("/private/tmp/lo-pr49-vm/build/metadata.lo")
+                DW_AT_decl_line	(6)
+                DW_AT_external	(0x00)
+                DW_AT_type	(0x000000c1 "int")
+
+0x0000038b:     DW_TAG_formal_parameter
+                  DW_AT_name	("this")
+                  DW_AT_type	(0x000000fc "Base *")
+                  DW_AT_decl_line	(6)
+                  DW_AT_location	(DW_OP_fbreg -24)
+                  DW_AT_artificial	(true)
+
+0x00000399:     NULL
+
+0x0000039a:   DW_TAG_subprogram
+                DW_AT_name	("Child")
+                DW_AT_low_pc	(0x0000000000406181)
+                DW_AT_high_pc	(0x0000000000406246)
+                DW_AT_frame_base	(DW_OP_call_frame_cfa)
+                DW_AT_decl_file	("/private/tmp/lo-pr49-vm/build/metadata.lo")
+                DW_AT_decl_line	(9)
+                DW_AT_external	(0x00)
+
+0x000003b2:     DW_TAG_formal_parameter
+                  DW_AT_name	("this")
+                  DW_AT_type	(0x00000116 "Child *")
+                  DW_AT_decl_line	(9)
+                  DW_AT_location	(DW_OP_fbreg -48)
+                  DW_AT_artificial	(true)
+
+0x000003c0:     NULL
+
+0x000003c1:   DW_TAG_subprogram
+                DW_AT_name	("same")
+                DW_AT_low_pc	(0x0000000000406246)
+                DW_AT_high_pc	(0x0000000000406376)
+                DW_AT_frame_base	(DW_OP_call_frame_cfa)
+                DW_AT_decl_file	("/private/tmp/lo-pr49-vm/build/metadata.lo")
+                DW_AT_decl_line	(11)
+                DW_AT_external	(0x00)
+                DW_AT_type	(0x000000fc "Base *")
+
+0x000003dc:     DW_TAG_formal_parameter
+                  DW_AT_name	("this")
+                  DW_AT_type	(0x00000116 "Child *")
+                  DW_AT_decl_line	(11)
+                  DW_AT_location	(DW_OP_fbreg -64)
+                  DW_AT_artificial	(true)
+
+0x000003ea:     DW_TAG_formal_parameter
+                  DW_AT_name	("other")
+                  DW_AT_type	(0x000000fc "Base *")
+                  DW_AT_decl_line	(11)
+                  DW_AT_location	(DW_OP_fbreg -72)
+
+0x000003fa:     DW_TAG_formal_parameter
+                  DW_AT_name	("flag")
+                  DW_AT_type	(0x000000c8 "bool")
+                  DW_AT_decl_line	(11)
+                  DW_AT_location	(DW_OP_fbreg -80)
+
+0x00000409:     DW_TAG_formal_parameter
+                  DW_AT_name	("text")
+                  DW_AT_type	(0x000000d0 "String *")
+                  DW_AT_decl_line	(11)
+                  DW_AT_location	(DW_OP_fbreg -88)
+
+0x00000418:     DW_TAG_formal_parameter
+                  DW_AT_name	("a")
+                  DW_AT_type	(0x000000c1 "int")
+                  DW_AT_decl_line	(11)
+                  DW_AT_location	(DW_OP_fbreg -96)
+
+0x00000424:     DW_TAG_formal_parameter
+                  DW_AT_name	("b")
+                  DW_AT_type	(0x000000c1 "int")
+                  DW_AT_decl_line	(11)
+                  DW_AT_location	(DW_OP_fbreg -104)
+
+0x00000430:     DW_TAG_formal_parameter
+                  DW_AT_name	("c")
+                  DW_AT_type	(0x000000c1 "int")
+                  DW_AT_decl_line	(11)
+                  DW_AT_location	(DW_OP_fbreg -112)
+
+0x0000043c:     DW_TAG_formal_parameter
+                  DW_AT_name	("d")
+                  DW_AT_type	(0x000000c1 "int")
+                  DW_AT_decl_line	(11)
+                  DW_AT_location	(DW_OP_fbreg -120)
+
+0x00000448:     DW_TAG_variable
+                  DW_AT_name	("unused0")
+                  DW_AT_type	(0x000000c1 "int")
+                  DW_AT_decl_line	(12)
+                  DW_AT_location	(DW_OP_fbreg -128)
+
+0x0000045a:     DW_TAG_variable
+                  DW_AT_name	("unused1")
+                  DW_AT_type	(0x000000c1 "int")
+                  DW_AT_decl_line	(12)
+                  DW_AT_location	(DW_OP_fbreg -136)
+
+0x0000046c:     DW_TAG_variable
+                  DW_AT_name	("unused2")
+                  DW_AT_type	(0x000000c1 "int")
+                  DW_AT_decl_line	(12)
+                  DW_AT_location	(DW_OP_fbreg -144)
+
+0x0000047e:     DW_TAG_variable
+                  DW_AT_name	("unused3")
+                  DW_AT_type	(0x000000c1 "int")
+                  DW_AT_decl_line	(12)
+                  DW_AT_location	(DW_OP_fbreg -152)
+
+0x00000490:     DW_TAG_variable
+                  DW_AT_name	("unused4")
+                  DW_AT_type	(0x000000c1 "int")
+                  DW_AT_decl_line	(12)
+                  DW_AT_location	(DW_OP_fbreg -160)
+
+0x000004a2:     DW_TAG_variable
+                  DW_AT_name	("unused5")
+                  DW_AT_type	(0x000000c1 "int")
+                  DW_AT_decl_line	(12)
+                  DW_AT_location	(DW_OP_fbreg -168)
+
+0x000004b4:     DW_TAG_variable
+                  DW_AT_name	("unused6")
+                  DW_AT_type	(0x000000c1 "int")
+                  DW_AT_decl_line	(12)
+                  DW_AT_location	(DW_OP_fbreg -176)
+
+0x000004c6:     DW_TAG_variable
+                  DW_AT_name	("unused7")
+                  DW_AT_type	(0x000000c1 "int")
+                  DW_AT_decl_line	(12)
+                  DW_AT_location	(DW_OP_fbreg -184)
+
+0x000004d8:     NULL
+
+0x000004d9:   DW_TAG_subprogram
+                DW_AT_name	("reset")
+                DW_AT_low_pc	(0x0000000000406376)
+                DW_AT_high_pc	(0x0000000000406392)
+                DW_AT_frame_base	(DW_OP_call_frame_cfa)
+                DW_AT_decl_file	("/private/tmp/lo-pr49-vm/build/metadata.lo")
+                DW_AT_decl_line	(16)
+                DW_AT_external	(0x00)
+
+0x000004f1:     DW_TAG_formal_parameter
+                  DW_AT_name	("this")
+                  DW_AT_type	(0x00000116 "Child *")
+                  DW_AT_decl_line	(16)
+                  DW_AT_location	(DW_OP_fbreg -24)
+                  DW_AT_artificial	(true)
+
+0x000004ff:     NULL
+
+0x00000500:   DW_TAG_subprogram
+                DW_AT_name	("text")
+                DW_AT_low_pc	(0x0000000000406392)
+                DW_AT_high_pc	(0x00000000004063b0)
+                DW_AT_frame_base	(DW_OP_call_frame_cfa)
+                DW_AT_decl_file	("/private/tmp/lo-pr49-vm/build/metadata.lo")
+                DW_AT_decl_line	(17)
+                DW_AT_external	(0x00)
+                DW_AT_type	(0x000000d0 "String *")
+
+0x0000051b:     DW_TAG_formal_parameter
+                  DW_AT_name	("this")
+                  DW_AT_type	(0x00000116 "Child *")
+                  DW_AT_decl_line	(17)
+                  DW_AT_location	(DW_OP_fbreg -24)
+                  DW_AT_artificial	(true)
+
+0x00000529:     NULL
+
+0x0000052a:   DW_TAG_subprogram
+                DW_AT_name	("Leaf")
+                DW_AT_low_pc	(0x0000000000405eb3)
+                DW_AT_high_pc	(0x0000000000405ecf)
+                DW_AT_frame_base	(DW_OP_call_frame_cfa)
+                DW_AT_decl_file	("/private/tmp/lo-pr49-vm/build/metadata.lo")
+                DW_AT_decl_line	(19)
+                DW_AT_external	(0x00)
+
+0x00000541:     DW_TAG_formal_parameter
+                  DW_AT_name	("this")
+                  DW_AT_type	(0x00000150 "Leaf *")
+                  DW_AT_decl_line	(19)
+                  DW_AT_location	(DW_OP_fbreg -24)
+                  DW_AT_artificial	(true)
+
+0x0000054f:     DW_TAG_formal_parameter
+                  DW_AT_name	("value")
+                  DW_AT_type	(0x000000c1 "int")
+                  DW_AT_decl_line	(0)
+                  DW_AT_location	(DW_OP_fbreg -32)
+
+0x0000055e:     NULL
+
+0x0000055f:   DW_TAG_subprogram
+                DW_AT_name	("Main")
+                DW_AT_low_pc	(0x0000000000405ecf)
+                DW_AT_high_pc	(0x0000000000405edd)
+                DW_AT_frame_base	(DW_OP_call_frame_cfa)
+                DW_AT_decl_file	("/private/tmp/lo-pr49-vm/build/metadata.lo")
+                DW_AT_decl_line	(20)
+                DW_AT_external	(0x00)
+
+0x00000576:     DW_TAG_formal_parameter
+                  DW_AT_name	("this")
+                  DW_AT_type	(0x0000016a "Main *")
+                  DW_AT_decl_line	(20)
+                  DW_AT_location	(DW_OP_fbreg -24)
+                  DW_AT_artificial	(true)
+
+0x00000584:     NULL
+
+0x00000585:   DW_TAG_subprogram
+                DW_AT_name	("main")
+                DW_AT_low_pc	(0x00000000004063b0)
+                DW_AT_high_pc	(0x00000000004068f3)
+                DW_AT_frame_base	(DW_OP_call_frame_cfa)
+                DW_AT_decl_file	("/private/tmp/lo-pr49-vm/build/metadata.lo")
+                DW_AT_decl_line	(21)
+                DW_AT_external	(0x00)
+                DW_AT_type	(0x000000c1 "int")
+
+0x000005a0:     DW_TAG_formal_parameter
+                  DW_AT_name	("this")
+                  DW_AT_type	(0x0000016a "Main *")
+                  DW_AT_decl_line	(21)
+                  DW_AT_location	(DW_OP_fbreg -96)
+                  DW_AT_artificial	(true)
+
+0x000005af:     DW_TAG_variable
+                  DW_AT_name	("child")
+                  DW_AT_type	(0x00000116 "Child *")
+                  DW_AT_decl_line	(22)
+                  DW_AT_location	(DW_OP_fbreg -104)
+
+0x000005bf:     DW_TAG_variable
+                  DW_AT_name	("base")
+                  DW_AT_type	(0x000000fc "Base *")
+                  DW_AT_decl_line	(23)
+                  DW_AT_location	(DW_OP_fbreg -112)
+
+0x000005ce:     DW_TAG_variable
+                  DW_AT_name	("leaf")
+                  DW_AT_type	(0x00000150 "Leaf *")
+                  DW_AT_decl_line	(24)
+                  DW_AT_location	(DW_OP_fbreg -120)
+
+0x000005dd:     DW_TAG_variable
+                  DW_AT_name	("ready")
+                  DW_AT_type	(0x000000c8 "bool")
+                  DW_AT_decl_line	(25)
+                  DW_AT_location	(DW_OP_fbreg -128)
+
+0x000005ed:     DW_TAG_variable
+                  DW_AT_name	("text")
+                  DW_AT_type	(0x000000d0 "String *")
+                  DW_AT_decl_line	(26)
+                  DW_AT_location	(DW_OP_fbreg -136)
+
+0x000005fc:     NULL
+
+0x000005fd:   DW_TAG_subprogram
+                DW_AT_name	("main")
+                DW_AT_low_pc	(0x0000000000405bb1)
+                DW_AT_high_pc	(0x0000000000405bc1)
+                DW_AT_frame_base	(DW_OP_call_frame_cfa)
+                DW_AT_decl_file	("/private/tmp/lo-pr49-vm/build/metadata.lo")
+                DW_AT_decl_line	(0)
+                DW_AT_external	(0x01)
+                DW_AT_type	(0x000000c1 "int")
+
+0x00000618:   DW_TAG_variable
+                DW_AT_name	("in")
+                DW_AT_type	(0x000000df "Input *")
+                DW_AT_decl_line	(0)
+                DW_AT_location	(DW_OP_addr 0x469518)
+
+0x0000062b:   DW_TAG_variable
+                DW_AT_name	("out")
+                DW_AT_type	(0x000000ed "Output *")
+                DW_AT_decl_line	(0)
+                DW_AT_location	(DW_OP_addr 0x469520)
+
+0x0000063f:   DW_TAG_variable
+                DW_AT_name	("err")
+                DW_AT_type	(0x000000ed "Output *")
+                DW_AT_decl_line	(0)
+                DW_AT_location	(DW_OP_addr 0x469528)
+
+0x00000653:   NULL

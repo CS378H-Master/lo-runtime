@@ -1,0 +1,7 @@
+# Keep only LaTeX sources and built PDFs; ignore every auxiliary file
+# (.aux, .log, .out, .fls, .fdb_latexmk, .synctex.gz, ...).
+*
+!*/
+!*.tex
+!*.pdf
+!.gitignore

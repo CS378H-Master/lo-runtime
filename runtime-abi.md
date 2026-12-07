@@ -243,12 +243,13 @@ A summary of all native exit codes emitted by the runtime, for cross-reference:
 | Code | Trigger | Emitting function |
 |------|---------|-------------------|
 | 101 | Cast failure | `lo_cast_check` (§3.5) |
-| 102 | Null receiver at method dispatch | `lo_abort_null_receiver` (codegen-emitted call) |
+| 102 | Null receiver at method dispatch, including LO-5 `invoke`, `getfield` and `setfield` | `lo_abort_null_receiver` (codegen-emitted call); `lo_reflect_*` helpers (§5.1, §5.3) |
 | 110 | `read_int` malformed token | `lo_read_int` (§3.7) |
 | 111 | `read_int` end of input | `lo_read_int` (§3.7) |
 | 112 | `read_bool` invalid token | `lo_read_bool` (§3.7) |
 | 120 | `string_repeat` negative count | `lo_string_repeat` (§3.2) |
 | 137 | Heap exhausted | `lo_alloc` (§3.1) |
+| 140 | LO-5 reflection validation failure (`lo_reflect: <reason>`), other than a null `invoke`/`getfield`/`setfield` receiver | `lo_reflect_*` helpers (§5.1–5.3) |
 
 WASM equivalents are `unreachable` traps, each **preceded by the runtime emitting the documented message** through the host stderr-write import (§3.7) — so the accompanying stderr message is present, in the same format as native, for the harness to match on. <!-- Earlier the WASM abort path discarded the message and trapped silently; restored 2026-06-03 per delta D-B3, for parity with native and so that distinguishing abort kinds does not depend on link-surviving symbol names in a backtrace. -->
 
@@ -359,6 +360,60 @@ The published ABI does not change for non-extending features. Extension entry po
 
 ---
 
+### 5.1 Native Rust reflection allocation
+
+The team's LO-5 construction slice uses the native 64-bit, little-endian
+metadata layout below. Compiled code passes a pointer to the read-only class
+table explicitly in each call. Class lookup compares a LiveOak String with the
+name and length already in each user class's descriptor. The user-class table
+includes `Main` and excludes the preamble I/O classes.
+
+| Record | Layout by byte offset |
+|---|---|
+| Class table | `u32 count` at 0, four reserved bytes, inline descriptor/metadata pointer pairs at 8 |
+| Class metadata | Descriptor at 0, field and method counts at 8 and 12, field and method pointers at 16 and 24, constructor count at 32, constructor pointer at 40 |
+| Field record | Name pointer at 0, name length at 8, byte offset at 12, type tag at 16 |
+| Method record | Name pointer at 0, name length at 8, arity at 12, return type tag at 16, parameter tag array at 24, code pointer at 32 |
+| Constructor record | Arity at 0, parameter tag array at 8, construction code pointer at 16 |
+
+Counts and offsets are `u32`. Non-relocatable type tags are one word, with
+`void` = 1, `int` = 2, `bool` = 3, `String` = 4, and `null` = 5.
+A class type tag is its aligned descriptor address. Empty metadata arrays
+have zero count and a null pointer. Each kind of record is emitted only when
+the program uses the form that needs it: method records for `invoke`,
+constructor records for `new_instance`; otherwise the count is zero.
+
+A class has one method record per vtable slot, in slot order, so an inherited
+or overridden method appears once. The code pointer is the implementation that
+class's vtable holds for the slot, so the runtime never reads the vtable.
+
+- `lo_reflect_allocate(table, name, wanted)` checks class existence and
+  the requested supertype. It returns a default-initialized object and fills
+  inherited String fields with `LO_EMPTY_STRING`.
+- `lo_reflect_constructor(table, name, wanted, arg_tags, argc)` performs the
+  class checks and validates arity and argument static types. It returns the
+  address of the selected constructor's code-pointer cell. The compiler
+  loads that cell and calls the generated constructor entry, which uses
+  ordinary allocation, default initialization and delegation.
+- `lo_reflect_method(table, receiver, name, tags, argc)` validates an
+  `invoke`. `tags[0]` is the requested return type and `tags[1..=argc]` are
+  the arguments' static types. It checks, in order: the receiver is not null,
+  the receiver's runtime class has a method with that name, the method's
+  return tag equals the requested one, the arity, and each argument's static
+  type against its parameter. It returns the address of the method record's
+  code-pointer cell. The compiler loads that cell and calls it with the
+  receiver followed by the arguments. The helper does not allocate.
+- The native helpers take a 32-bit argument count. Validation failures exit
+  with status 140, except a null `invoke` receiver, which exits 102 after all
+  operands have been evaluated (as do null `getfield` and `setfield` receivers,
+  §5.3). Diagnostics keep the `lo_reflect: ` prefix,
+  including `lo_reflect: null receiver`. This branch also uses the reasons
+  `unknown class`, `unknown method`, `type mismatch`, `arity mismatch`, and
+  `argument type mismatch` after the `lo_reflect: ` prefix.
+
+
+---
+
 ## 6. Test suite
 
 The skeleton ships with LO programs in `tests/lo_programs/`. Each test:
@@ -376,3 +431,83 @@ Teams may extend the test suite for LO-5 features.
 ## 7. Versioning and stability
 
 This ABI is the contract for Fall 2026. Changes during the semester are announced and dated in the course repository. LO-5 extensions are *additions*: a published entry point will not change signature mid-semester.
+
+### 5.2 Native ReflectInfo queries
+
+`ReflectInfo` is a compiler-generated, nonconstructible preamble class. Its
+native instance is an ordinary Object header followed by one pointer to static
+`ClassMeta` data (24 bytes total, metadata at offset 16 on x86-64). The descriptor
+has no managed pointer offsets: the metadata pointer is not traced, and the
+object does not retain the receiver passed to `reflect`. The hidden slot is not
+a source-language field. No core object-header or ClassDescriptor layout changes.
+
+`lo_reflect_class(table, receiver) -> ClassMeta*` validates the receiver and finds
+its runtime descriptor in the class table. A null receiver or missing class
+aborts with `lo_reflect: null receiver` or `lo_reflect: unknown class`, exit 140.
+Only after lookup succeeds does generated code allocate a fresh ReflectInfo with
+`lo_alloc` and store the metadata pointer as an IR `Ptr`.
+
+Ordinary ReflectInfo methods load that pointer and call these native helpers:
+
+| Helper | Arguments after `meta: ClassMeta*` | Result |
+|---|---|---|
+| `lo_reflect_class_name` | none | String reference |
+| `lo_reflect_parent_name` | none | String reference; empty string for a root class |
+| `lo_reflect_field_count` | none | int32 |
+| `lo_reflect_field_name` | `i: int32` | String reference |
+| `lo_reflect_field_type` | `i: int32` | String reference |
+| `lo_reflect_method_count` | none | int32 |
+| `lo_reflect_method_name` | `i: int32` | String reference |
+| `lo_reflect_method_return` | `i: int32` | String reference |
+| `lo_reflect_method_arity` | `i: int32` | int32 |
+| `lo_reflect_method_param_type` | `i: int32, j: int32` | String reference |
+
+Indices are zero-based; negative or out-of-range indices abort with
+`lo_reflect: index out of range`, exit 140. Type names are `int`, `bool`, `String`,
+`void`, or the declared class name. Fields follow inherited-first declaration
+order, and methods follow vtable order with each override appearing once.
+Methods are emitted for introspection even when the program never uses `invoke`.
+
+Query helpers receive only static metadata and scalar indices. String results
+may allocate, but the helper retains no managed receiver across allocation.
+Normal compiler rooting protects caller values, including the ReflectInfo when
+live afterward. Query dispatch on a null ReflectInfo uses the ordinary method
+null check (102); allocation failure remains 137. Reflection helpers remain
+native-only and are declared in compiler output only when needed.
+
+### 5.3 Native getfield and setfield
+
+Each `getfield` or `setfield` compiles to one call to a typed helper, chosen by
+the requested type T. Every helper takes `(table, receiver, name, wanted)`
+first, where `wanted` points to a one-element static tag array holding T's
+type tag. The setters take the value last.
+
+| Helper | Value argument | Result |
+|---|---|---|
+| `lo_reflect_getfield_int` | none | int32 |
+| `lo_reflect_getfield_bool` | none | bool |
+| `lo_reflect_getfield_ref` | none | String or object reference |
+| `lo_reflect_setfield_int` | `value: int32` | none |
+| `lo_reflect_setfield_bool` | `value: bool` | none |
+| `lo_reflect_setfield_ref` | `value: reference` | none |
+
+All operands are evaluated left to right before the call. The helper then
+checks, in order, and aborts on the first failure. A null receiver exits 102,
+like ordinary null dispatch; the other checks exit 140.
+
+1. The receiver is not null: `lo_reflect: null receiver` (exit 102).
+2. The receiver's runtime class has a field with that name, inherited fields
+   included: `lo_reflect: unknown field`. A class missing from the table
+   reports `lo_reflect: unknown class`, which cannot happen for a user class.
+3. The field's declared type matches T: equal tags for `int`, `bool` and
+   `String`; for a class T, the declared class is T or a subclass of T.
+   Otherwise `lo_reflect: type mismatch`.
+4. For `setfield` on a class-typed field only, the value is null or its runtime
+   class is the declared class or a subclass: `lo_reflect: value type mismatch`.
+
+`int` and `bool` slots are read and written as 32-bit values. Reference writes
+go through `lo_gc_write_barrier` after every check passes, so a failed
+`setfield` writes nothing. The helpers never allocate, so no collection runs
+during the call; normal compiler rooting protects the operands while they are
+evaluated. The getters are declared only when the program uses `getfield`, and
+the setters only when it uses `setfield`.

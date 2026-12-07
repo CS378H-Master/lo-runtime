@@ -1,0 +1,17 @@
+class Counter () {
+    int add(int n) {
+        int result;
+        result = (n + 2);
+        return result;
+    }
+}
+class Main () {
+    int main() {
+        Counter c;
+        int value;
+        c = new Counter();
+        value = c.add(2);
+        value = c.add(value);
+        return value;
+    }
+}
