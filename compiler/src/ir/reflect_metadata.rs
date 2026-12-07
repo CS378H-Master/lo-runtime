@@ -11,15 +11,20 @@ use crate::type_checker::{ClassInfo, ClassKind, ClassTable, ReflectionUses};
 use super::statics::read_only;
 use super::{declare, DataItem, IrType, ProgramIr, SymbolId};
 
+// Class-table header flag shared with rust/src/reflect.rs.
+const CLASS_NAMES_SORTED: u32 = 1;
+
 pub(super) fn define(
     program: &mut ProgramIr,
     classes: &ClassTable,
     layouts: &HashMap<String, ClassLayout>,
     uses: ReflectionUses,
 ) -> Result<(), String> {
-    let mut table = vec![DataItem::U32(0), DataItem::Zero(4)];
+    let mut table = vec![DataItem::U32(0), DataItem::U32(CLASS_NAMES_SORTED)];
+    let mut class_names = classes.class_names().iter().collect::<Vec<_>>();
+    class_names.sort_unstable();
     let mut count = 0usize;
-    for class in classes.class_names() {
+    for class in class_names {
         let info = classes.get(class).expect("class from class_names");
         if info.kind != ClassKind::User {
             continue;

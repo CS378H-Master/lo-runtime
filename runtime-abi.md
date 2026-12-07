@@ -366,11 +366,14 @@ The team's LO-5 construction slice uses the native 64-bit, little-endian
 metadata layout below. Compiled code passes a pointer to the read-only class
 table explicitly in each call. Class lookup compares a LiveOak String with the
 name and length already in each user class's descriptor. The user-class table
-includes `Main` and excludes the preamble I/O classes.
+includes `Main` and excludes the preamble I/O classes. Flag bit 0 marks
+entries in bytewise class-name order. Named construction binary-searches
+marked tables with at least 32 entries, after checking the first entry.
+Smaller tables and legacy tables with zero flags use a linear scan.
 
 | Record | Layout by byte offset |
 |---|---|
-| Class table | `u32 count` at 0, four reserved bytes, inline descriptor/metadata pointer pairs at 8 |
+| Class table | `u32 count` at 0, `u32 flags` at 4, inline descriptor/metadata pointer pairs at 8 |
 | Class metadata | Descriptor at 0, field and method counts at 8 and 12, field and method pointers at 16 and 24, constructor count at 32, constructor pointer at 40 |
 | Field record | Name pointer at 0, name length at 8, byte offset at 12, type tag at 16 |
 | Method record | Name pointer at 0, name length at 8, arity at 12, return type tag at 16, parameter tag array at 24, code pointer at 32 |
