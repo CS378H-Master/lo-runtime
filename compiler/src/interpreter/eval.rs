@@ -1005,7 +1005,12 @@ mod tests {
         let mut it = Interp::new(&p, &t, DEFAULT_HEAP_LIMIT);
         let empty = it.heap.empty();
         let mut f = Frame::new(None, &[], vec![], &[], empty);
-        let inner = TypedStmt::If(TypedExpr::Bool(true, 0), vec![TypedStmt::Break(0)], vec![], 0);
+        let inner = TypedStmt::If(
+            TypedExpr::Bool(true, 0),
+            vec![TypedStmt::Break(0)],
+            vec![],
+            0,
+        );
         let loop_stmt = TypedStmt::While(TypedExpr::Bool(true, 0), vec![inner], 0);
         it.exec_block(std::slice::from_ref(&loop_stmt), &mut f)
             .unwrap();
